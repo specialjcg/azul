@@ -11,7 +11,11 @@ anyhow.workspace = true
 azul-encoding.workspace = true
 azul-engine.workspace = true
 azul-mcts.workspace = true
+azul-nn.workspace = true
 rand_chacha.workspace = true
+
+[features]
+cuda = ["azul-nn/cuda"]
 
 [lints]
 workspace = true
