@@ -4,35 +4,41 @@ mod policy;
 
 use azul_engine::Game;
 
-pub use policy::{PlayoutPolicy, UniformPolicy};
+pub use policy::{GreedyPolicy, PlayoutPolicy, UniformPolicy};
 
+use crate::heuristic::position_value;
 use crate::{Evaluator, Value};
 
-/// Plays moves chosen by a [`PlayoutPolicy`] until the end of the game.
+/// How far a playout goes before judging the position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Horizon {
+    /// Until the game is over: exact result, slow.
+    GameEnd,
+    /// Until this many new rounds have started, then [`position_value`].
+    Rounds(u8),
+}
+
+/// Plays moves chosen by a [`PlayoutPolicy`] up to a [`Horizon`].
 #[derive(Debug, Clone)]
 pub struct Playout<P> {
     policy: P,
+    horizon: Horizon,
 }
 
 impl<P: PlayoutPolicy> Playout<P> {
-    /// Playout driven by `policy`.
+    /// Playout driven by `policy`, stopping at `horizon`.
     #[must_use]
-    pub const fn new(policy: P) -> Self {
-        Self { policy }
+    pub const fn new(policy: P, horizon: Horizon) -> Self {
+        Self { policy, horizon }
     }
-}
 
-impl Playout<UniformPolicy> {
-    /// Uniformly random playout to the end of the game.
-    #[must_use]
-    pub fn random(seed: u64) -> Self {
-        Self::new(UniformPolicy::new(seed))
-    }
-}
-
-impl<P: PlayoutPolicy> Evaluator for Playout<P> {
-    fn evaluate(&mut self, mut game: Game) -> Value {
-        loop {
+    /// Plays until the horizon or the end of the game, returning the final state.
+    fn play_out(&mut self, mut game: Game) -> Game {
+        let stop_round = match self.horizon {
+            Horizon::GameEnd => None,
+            Horizon::Rounds(rounds) => Some(game.round().saturating_add(rounds)),
+        };
+        while stop_round.is_none_or(|round| game.round() < round) {
             let moves = game.legal_moves();
             if moves.is_empty() {
                 break;
@@ -40,10 +46,24 @@ impl<P: PlayoutPolicy> Evaluator for Playout<P> {
             let chosen = self.policy.pick(&game, &moves);
             game.play(chosen).expect("policies pick legal moves");
         }
-        Value::from_outcome(
-            game.outcome()
-                .expect("no legal move only once the game is over"),
-        )
+        game
+    }
+}
+
+impl Playout<UniformPolicy> {
+    /// Uniformly random playout to the end of the game.
+    #[must_use]
+    pub fn random(seed: u64) -> Self {
+        Self::new(UniformPolicy::new(seed), Horizon::GameEnd)
+    }
+}
+
+impl<P: PlayoutPolicy> Evaluator for Playout<P> {
+    fn evaluate(&mut self, game: Game) -> Value {
+        let final_state = self.play_out(game);
+        final_state
+            .outcome()
+            .map_or_else(|| position_value(&final_state), Value::from_outcome)
     }
 }
 
@@ -63,6 +83,31 @@ mod tests {
         let expected = Value::from_outcome(game.outcome().expect("game is over"));
 
         assert_eq!(finisher.evaluate(game), expected);
+    }
+
+    fn greedy(horizon: Horizon) -> Playout<GreedyPolicy> {
+        Playout::new(GreedyPolicy::new(5, 0.1), horizon)
+    }
+
+    #[test]
+    fn round_horizon_stops_when_next_round_starts() {
+        let final_state = greedy(Horizon::Rounds(1)).play_out(Game::new(6));
+
+        assert_eq!(final_state.round(), 2);
+    }
+
+    #[test]
+    fn zero_round_horizon_judges_the_position_as_is() {
+        let value = greedy(Horizon::Rounds(0)).evaluate(Game::new(7));
+
+        assert_eq!(value, position_value(&Game::new(7)));
+    }
+
+    #[test]
+    fn game_end_horizon_plays_to_the_outcome() {
+        let final_state = greedy(Horizon::GameEnd).play_out(Game::new(8));
+
+        assert!(final_state.outcome().is_some());
     }
 
     #[test]
