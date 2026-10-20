@@ -20,6 +20,14 @@ cpu = ["burn/cpu"]
 flex = ["burn/flex"]
 cuda = ["burn/cuda"]
 
+[[bin]]
+name = "azul-train"
+path = "src/bin/azul-train.rs"
+
+[[bin]]
+name = "azul-eval"
+path = "src/bin/azul-eval.rs"
+
 [lints]
 workspace = true
 

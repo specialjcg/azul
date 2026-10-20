@@ -31,6 +31,12 @@ impl NetworkEvaluator {
         }
     }
 
+    /// The network evaluated.
+    #[must_use]
+    pub const fn network(&self) -> &AzulNet {
+        &self.network
+    }
+
     /// Same network computing in half precision: faster on tensor cores,
     /// about three significant digits.
     #[must_use]

@@ -12,4 +12,4 @@ pub use batch::Batch;
 pub use device::default_device;
 pub use evaluator::NetworkEvaluator;
 pub use model::{AzulNet, ModelConfig, Prediction};
-pub use train::{Losses, TrainConfig, Trainer, evaluate};
+pub use train::{Losses, TrainConfig, Trainer, evaluate, policy_accuracy};
