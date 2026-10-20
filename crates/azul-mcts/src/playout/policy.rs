@@ -1,4 +1,4 @@
-use azul_engine::{Destination, Game, Move, PlayerId, Source};
+use azul_engine::{Destination, Game, Move, Source};
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
 
@@ -87,19 +87,13 @@ fn desirability(game: &Game, candidate: Move) -> i32 {
             placed + completion - FLOOR_TILE_COST * (amount - placed)
         }
     };
-    let takes_token = candidate.source == Source::Center && is_token_in_center(game);
+    let takes_token = candidate.source == Source::Center && game.is_first_player_token_in_center();
     placement
         - if takes_token {
             FIRST_PLAYER_TOKEN_COST
         } else {
             0
         }
-}
-
-fn is_token_in_center(game: &Game) -> bool {
-    [PlayerId::First, PlayerId::Second]
-        .into_iter()
-        .all(|player| !game.board(player).floor().has_first_player_token())
 }
 
 #[cfg(test)]
