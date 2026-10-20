@@ -388,6 +388,82 @@ mod tests {
         assert_eq!(game.play(any_move), Err(IllegalMove::GameOver));
     }
 
+    /// Board whose wall holds one tile per `(row, color)`, placed in order.
+    fn board_with_wall(cells: &[(Row, Color)]) -> PlayerBoard {
+        let mut board = PlayerBoard::default();
+        for &(row, color) in cells {
+            board.receive(color, row.capacity(), Destination::PatternLine(row));
+            board.tile_wall();
+        }
+        board
+    }
+
+    fn first_row_cells() -> Vec<(Row, Color)> {
+        let first_row = Row::new(0).expect("row 0 exists");
+        Color::ALL.map(|color| (first_row, color)).to_vec()
+    }
+
+    fn first_column_cells() -> Vec<(Row, Color)> {
+        Row::ALL
+            .into_iter()
+            .map(|row| {
+                let color = Color::ALL
+                    .into_iter()
+                    .find(|&color| crate::board::Wall::column_of(row, color) == 0)
+                    .expect("every row has a color in column 0");
+                (row, color)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn first_taker_from_center_starts_next_round() {
+        let mut token_holder = None;
+        let mut round_changes = 0;
+
+        play_random_game(37, |game| {
+            let holder_now = [PlayerId::First, PlayerId::Second]
+                .into_iter()
+                .find(|&player| game.board(player).floor().has_first_player_token());
+            if let (Some(holder), None, None) = (token_holder, holder_now, game.outcome()) {
+                assert_eq!(game.current_player(), holder);
+                round_changes += 1;
+            }
+            token_holder = holder_now;
+        });
+
+        assert!(round_changes > 0, "no round change observed");
+    }
+
+    #[test]
+    fn game_ends_with_end_bonus_added_to_score() {
+        let mut game = Game::new(41);
+        let mut almost_complete_row = board_with_wall(&first_row_cells()[..4]);
+        almost_complete_row.receive(Color::White, 1, Destination::PatternLine(Row::ALL[0]));
+        game.boards[PlayerId::First.index()] = almost_complete_row;
+
+        game.end_round();
+
+        // Row of five scores 1 + 2 + 3 + 4 + 5, plus 2 for the complete row.
+        assert_eq!(game.board(PlayerId::First).score().value(), 17);
+        assert_eq!(game.outcome(), Some(Outcome::Winner(PlayerId::First)));
+    }
+
+    #[test]
+    fn score_tie_goes_to_player_with_more_complete_rows() {
+        let mut game = Game::new(43);
+        game.boards = [
+            board_with_wall(&first_column_cells()),
+            board_with_wall(&first_row_cells()),
+        ];
+
+        assert_eq!(
+            game.board(PlayerId::First).score(),
+            game.board(PlayerId::Second).score()
+        );
+        assert_eq!(game.decide_outcome(), Outcome::Winner(PlayerId::Second));
+    }
+
     proptest::proptest! {
         #[test]
         fn tiles_are_never_created_nor_lost(seed in proptest::prelude::any::<u64>()) {
