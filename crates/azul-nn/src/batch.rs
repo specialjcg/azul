@@ -1,4 +1,4 @@
-use azul_encoding::{FEATURE_COUNT, MOVE_SLOTS, Sample, TOKEN_COUNT, TOKEN_TYPES};
+use azul_encoding::{FEATURE_COUNT, MOVE_SLOTS, Position, Sample, TOKEN_COUNT, TOKEN_TYPES};
 use burn::prelude::*;
 
 /// Samples stacked into tensors.
@@ -19,29 +19,40 @@ impl Batch {
     #[must_use]
     pub fn new(samples: &[Sample], device: &Device) -> Self {
         let count = samples.len();
-        let tokens: Vec<f32> = samples
-            .iter()
-            .flat_map(|sample| sample.position.tokens.as_flattened().iter().copied())
-            .collect();
-        let token_types: Vec<i64> = samples
-            .iter()
-            .flat_map(|_| TOKEN_TYPES.map(i64::from))
-            .collect();
+        let positions: Vec<&Position> = samples.iter().map(|sample| &sample.position).collect();
+        let (tokens, token_types) = position_tensors(&positions, device);
         let policy: Vec<f32> = samples.iter().flat_map(|sample| sample.policy).collect();
         let value: Vec<f32> = samples.iter().map(|sample| sample.value).collect();
         Self {
-            tokens: Tensor::from_data(
-                TensorData::new(tokens, [count, TOKEN_COUNT, FEATURE_COUNT]),
-                device,
-            ),
-            token_types: Tensor::from_data(
-                TensorData::new(token_types, [count, TOKEN_COUNT]),
-                device,
-            ),
+            tokens,
+            token_types,
             policy: Tensor::from_data(TensorData::new(policy, [count, MOVE_SLOTS]), device),
             value: Tensor::from_data(TensorData::new(value, [count, 1]), device),
         }
     }
+}
+
+/// Network inputs for `positions`: tokens and their roles.
+pub(crate) fn position_tensors(
+    positions: &[&Position],
+    device: &Device,
+) -> (Tensor<3>, Tensor<2, Int>) {
+    let count = positions.len();
+    let tokens: Vec<f32> = positions
+        .iter()
+        .flat_map(|position| position.tokens.as_flattened().iter().copied())
+        .collect();
+    let token_types: Vec<i64> = positions
+        .iter()
+        .flat_map(|_| TOKEN_TYPES.map(i64::from))
+        .collect();
+    (
+        Tensor::from_data(
+            TensorData::new(tokens, [count, TOKEN_COUNT, FEATURE_COUNT]),
+            device,
+        ),
+        Tensor::from_data(TensorData::new(token_types, [count, TOKEN_COUNT]), device),
+    )
 }
 
 #[cfg(test)]
