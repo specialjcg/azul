@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use azul_mcts::{Agent, Mcts, MctsAgent, RandomAgent, RandomPlayout, SearchConfig};
+use azul_mcts::{Agent, Mcts, MctsAgent, Playout, RandomAgent, SearchConfig};
 use thiserror::Error;
 
 /// Command-line description of an agent: `random` or `mcts:<iterations>`.
@@ -49,7 +49,7 @@ impl AgentSpec {
                 };
                 Box::new(MctsAgent::new(Mcts::new(
                     config,
-                    RandomPlayout::new(seed),
+                    Playout::random(seed),
                     seed,
                 )))
             }

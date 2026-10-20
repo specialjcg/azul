@@ -7,11 +7,14 @@
 
 mod agent;
 mod evaluator;
+mod playout;
+mod random;
 mod search;
 mod tree;
 mod value;
 
 pub use agent::{Agent, MctsAgent, RandomAgent};
-pub use evaluator::{Evaluator, RandomPlayout};
+pub use evaluator::Evaluator;
+pub use playout::{Playout, PlayoutPolicy, UniformPolicy};
 pub use search::{Mcts, MoveStats, SearchConfig, SearchReport};
 pub use value::Value;

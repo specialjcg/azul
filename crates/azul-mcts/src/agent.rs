@@ -2,7 +2,7 @@ use azul_engine::{Game, Move};
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
 
-use crate::evaluator::random_index;
+use crate::random::random_index;
 use crate::{Evaluator, Mcts};
 
 /// Something that picks a move.

@@ -176,16 +176,16 @@ fn report(tree: &Tree) -> SearchReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::RandomPlayout;
+    use crate::{Playout, UniformPolicy};
 
     const ITERATIONS: u32 = 200;
 
-    fn mcts(seed: u64) -> Mcts<RandomPlayout> {
+    fn mcts(seed: u64) -> Mcts<Playout<UniformPolicy>> {
         let config = SearchConfig {
             iterations: ITERATIONS,
             ..SearchConfig::default()
         };
-        Mcts::new(config, RandomPlayout::new(seed), seed)
+        Mcts::new(config, Playout::random(seed), seed)
     }
 
     #[test]
