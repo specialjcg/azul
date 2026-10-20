@@ -1,0 +1,13 @@
+[package]
+name = "azul-encoding"
+version = "0.1.0"
+description = "Neural network encoding of Azul positions and moves"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+azul-engine.workspace = true
+
+[lints]
+workspace = true

@@ -10,6 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 azul-engine = { path = "crates/azul-engine" }
 azul-mcts = { path = "crates/azul-mcts" }
+azul-encoding = { path = "crates/azul-encoding" }
 rand_chacha = "0.10"
 anyhow = "1"
 thiserror = "2"

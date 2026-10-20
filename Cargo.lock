@@ -25,6 +25,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "azul-encoding"
+version = "0.1.0"
+dependencies = [
+ "azul-engine",
+]
+
+[[package]]
 name = "azul-engine"
 version = "0.1.0"
 dependencies = [
