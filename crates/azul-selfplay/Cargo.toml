@@ -1,0 +1,17 @@
+[package]
+name = "azul-selfplay"
+version = "0.1.0"
+description = "Generate Azul training data by tree search self-play"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+azul-encoding.workspace = true
+azul-engine.workspace = true
+azul-mcts.workspace = true
+rand_chacha.workspace = true
+
+[lints]
+workspace = true
