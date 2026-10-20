@@ -71,6 +71,7 @@ pub struct Game {
     /// Last taker of the token. Kept across rounds on purpose: if nobody takes
     /// from the center, the previous first player starts again.
     next_round_first_player: PlayerId,
+    round: u8,
     outcome: Option<Outcome>,
 }
 
@@ -87,6 +88,7 @@ impl Game {
             supply,
             current_player: PlayerId::First,
             next_round_first_player: PlayerId::First,
+            round: 1,
             outcome: None,
         }
     }
@@ -107,6 +109,12 @@ impl Game {
     #[must_use]
     pub fn tiles(&self, source: Source) -> &TileCounts {
         self.table.tiles(source)
+    }
+
+    /// Current round, starting at 1.
+    #[must_use]
+    pub const fn round(&self) -> u8 {
+        self.round
     }
 
     /// Result, once the game is over.
@@ -209,6 +217,7 @@ impl Game {
             return;
         }
         self.table.refill(&mut self.supply);
+        self.round += 1;
         self.current_player = self.next_round_first_player;
     }
 
@@ -474,13 +483,25 @@ mod tests {
 
     /// Plays the first legal move until a new round starts.
     fn play_until_next_round(game: &mut Game) {
-        let starting_round = *game.tiles(first_factory());
-        while game.tiles(first_factory()) == &starting_round
-            || game.tiles(first_factory()).is_empty()
-        {
+        let starting_round = game.round();
+        while game.round() == starting_round {
             let chosen = game.legal_moves()[0];
             game.play(chosen).expect("legal move");
         }
+    }
+
+    #[test]
+    fn game_starts_at_round_one() {
+        assert_eq!(Game::new(53).round(), 1);
+    }
+
+    #[test]
+    fn round_counter_advances_when_factories_are_refilled() {
+        let mut game = Game::new(53);
+
+        play_until_next_round(&mut game);
+
+        assert_eq!(game.round(), 2);
     }
 
     #[test]
