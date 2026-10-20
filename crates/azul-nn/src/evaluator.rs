@@ -4,8 +4,9 @@ use anyhow::{Context, Result};
 use azul_encoding::{MOVE_SLOTS, Position, encode, slot_of};
 use azul_engine::{Game, Move, PlayerId};
 use azul_mcts::{Evaluation, Evaluator, LeafRequest, Value};
-use burn::module::Module;
+use burn::module::{Module, ModuleMapper, Param};
 use burn::prelude::*;
+use burn::tensor::{DType, FloatDType};
 
 use crate::batch::position_tensors;
 use crate::{AzulNet, ModelConfig};
@@ -15,13 +16,31 @@ use crate::{AzulNet, ModelConfig};
 pub struct NetworkEvaluator {
     network: AzulNet,
     device: Device,
+    /// Precision of the network weights, hence of its inputs.
+    precision: FloatDType,
 }
 
 impl NetworkEvaluator {
     /// Evaluator running `network` on `device` (a device without autodiff).
     #[must_use]
     pub const fn new(network: AzulNet, device: Device) -> Self {
-        Self { network, device }
+        Self {
+            network,
+            device,
+            precision: FloatDType::F32,
+        }
+    }
+
+    /// Same network computing in half precision: faster on tensor cores,
+    /// about three significant digits.
+    #[must_use]
+    pub fn half_precision(self) -> Self {
+        let precision = FloatDType::F16;
+        Self {
+            network: self.network.map(&mut CastWeights(precision)),
+            precision,
+            ..self
+        }
     }
 
     /// Loads weights saved by training, for a network of shape `config`.
@@ -71,7 +90,9 @@ impl NetworkEvaluator {
         }
         let position_refs: Vec<&Position> = positions.iter().collect();
         let (tokens, token_types) = position_tensors(&position_refs, &self.device);
-        let prediction = self.network.forward(tokens, token_types);
+        let prediction = self
+            .network
+            .forward(tokens.cast(self.precision), token_types);
         let values = floats(prediction.value);
         let logits = floats(prediction.policy_logits);
         values
@@ -105,8 +126,22 @@ fn from_prediction(request: &LeafRequest, mover_value: f32, logits: &[f32]) -> E
     }
 }
 
+/// Reads a tensor of any float precision as `f32`.
 fn floats<const D: usize>(tensor: Tensor<D>) -> Vec<f32> {
-    tensor.into_data().try_to_vec().expect("tensor holds f32")
+    tensor
+        .into_data_dtype(DType::F32)
+        .try_to_vec()
+        .expect("tensor converted to f32")
+}
+
+/// Converts every float weight to one precision.
+struct CastWeights(FloatDType);
+
+impl ModuleMapper for CastWeights {
+    fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
+        let precision = self.0;
+        param.map(|weights| weights.cast(precision))
+    }
 }
 
 /// Probabilities of `moves` alone, from the logits of every move slot.
@@ -131,6 +166,9 @@ fn softmax_over(logits: &[f32], moves: &[Move]) -> Vec<f32> {
 mod tests {
     use super::*;
     use crate::test_support::{SMALL, device};
+
+    /// Half precision keeps about three significant digits.
+    const HALF_TOLERANCE: f64 = 1e-2;
 
     fn evaluator() -> NetworkEvaluator {
         let device = device();
@@ -209,6 +247,31 @@ mod tests {
             assert_eq!(single.priors.len(), batched.priors.len());
             for (one, other) in single.priors.iter().zip(&batched.priors) {
                 assert!((one - other).abs() < 1e-5, "prior {one} vs {other}");
+            }
+        }
+    }
+
+    #[test]
+    fn half_precision_stays_close_to_single_precision() {
+        let single = evaluator();
+        let half = single.clone().half_precision();
+        let requests = vec![request(Game::new(1)), request(second_player_to_move())];
+
+        let pairs = single
+            .evaluate_batch(&requests)
+            .into_iter()
+            .zip(half.evaluate_batch(&requests));
+
+        for (one, other) in pairs {
+            let value_gap = (one.value.for_player(PlayerId::First)
+                - other.value.for_player(PlayerId::First))
+            .abs();
+            assert!(value_gap < HALF_TOLERANCE, "value gap {value_gap}");
+            for (one, other) in one.priors.iter().zip(&other.priors) {
+                assert!(
+                    (one - other).abs() < HALF_TOLERANCE as f32,
+                    "prior {one} vs {other}"
+                );
             }
         }
     }
