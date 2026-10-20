@@ -115,6 +115,14 @@ impl Game {
         self.outcome
     }
 
+    /// Replaces the generator for every future draw, keeping the position.
+    ///
+    /// Tree search calls this on each copy of the game so that it never
+    /// relies on the real, hidden order of the bag (determinization).
+    pub fn reseed(&mut self, seed: u64) {
+        self.supply.reseed(seed);
+    }
+
     /// Every move the current player may make. Empty once the game is over.
     #[must_use]
     pub fn legal_moves(&self) -> Vec<Move> {
@@ -462,6 +470,43 @@ mod tests {
             game.board(PlayerId::Second).score()
         );
         assert_eq!(game.decide_outcome(), Outcome::Winner(PlayerId::Second));
+    }
+
+    /// Plays the first legal move until a new round starts.
+    fn play_until_next_round(game: &mut Game) {
+        let starting_round = *game.tiles(first_factory());
+        while game.tiles(first_factory()) == &starting_round
+            || game.tiles(first_factory()).is_empty()
+        {
+            let chosen = game.legal_moves()[0];
+            game.play(chosen).expect("legal move");
+        }
+    }
+
+    #[test]
+    fn same_reseed_gives_same_next_round() {
+        let mut game = Game::new(47);
+        let mut copy = game.clone();
+
+        game.reseed(1);
+        copy.reseed(1);
+        play_until_next_round(&mut game);
+        play_until_next_round(&mut copy);
+
+        assert_eq!(game, copy);
+    }
+
+    #[test]
+    fn different_reseed_changes_next_round_draws() {
+        let mut game = Game::new(47);
+        let mut copy = game.clone();
+
+        game.reseed(1);
+        copy.reseed(2);
+        play_until_next_round(&mut game);
+        play_until_next_round(&mut copy);
+
+        assert_ne!(game.table, copy.table);
     }
 
     proptest::proptest! {
