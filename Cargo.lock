@@ -412,6 +412,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "azul-records"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "azul-encoding",
+ "azul-engine",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azul-selfplay"
 version = "0.1.0"
 dependencies = [
