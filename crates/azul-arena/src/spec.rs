@@ -6,9 +6,6 @@ use azul_mcts::{
 };
 use thiserror::Error;
 
-/// Share of random moves in greedy playouts.
-const GREEDY_EXPLORATION_RATE: f64 = 0.1;
-
 /// Move policy used inside playouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyKind {
@@ -106,7 +103,7 @@ impl AgentSpec {
                 mcts_agent(config, Playout::new(policy, playout.horizon), seed)
             }
             PolicyKind::Greedy => {
-                let policy = GreedyPolicy::new(seed, GREEDY_EXPLORATION_RATE);
+                let policy = GreedyPolicy::new(seed, GreedyPolicy::DEFAULT_EXPLORATION_RATE);
                 mcts_agent(config, Playout::new(policy, playout.horizon), seed)
             }
         }

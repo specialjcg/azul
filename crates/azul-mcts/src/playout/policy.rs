@@ -45,6 +45,9 @@ pub struct GreedyPolicy {
 }
 
 impl GreedyPolicy {
+    /// Share of random moves that measured well in playouts.
+    pub const DEFAULT_EXPLORATION_RATE: f64 = 0.1;
+
     /// Policy playing a random move with probability `exploration_rate`
     /// (clamped to `0.0..=1.0`), the most desirable one otherwise.
     #[must_use]
