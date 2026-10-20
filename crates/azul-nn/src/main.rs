@@ -53,9 +53,7 @@ fn main() -> Result<()> {
         let started = Instant::now();
         shuffle(&mut training, &mut shuffler);
         let train_losses = train_epoch(&mut trainer, &training, &device);
-        let validation_losses = mean_losses(&validation, &device, |batch| {
-            evaluate(trainer.network(), batch)
-        });
+        let validation_losses = validate(trainer.network(), &validation, &device);
         eprintln!(
             "epoch {epoch}: train {train_losses:?}, validation {validation_losses:?} ({:.1?})",
             started.elapsed()
@@ -120,6 +118,16 @@ fn train_epoch(trainer: &mut Trainer, samples: &[Sample], device: &Device) -> Lo
             eprintln!("  step {step}: {losses:?}");
         }
         losses
+    })
+}
+
+/// Losses on held-out samples. Runs without autodiff: a forward pass on an
+/// autodiff device records a graph that, with no backward pass, is never freed.
+fn validate(network: &AzulNet, samples: &[Sample], training_device: &Device) -> Losses {
+    let plain_network = network.valid();
+    let plain_device = training_device.clone().inner();
+    mean_losses(samples, &plain_device, |batch| {
+        evaluate(&plain_network, batch)
     })
 }
 
