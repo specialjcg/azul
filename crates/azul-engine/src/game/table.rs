@@ -30,6 +30,11 @@ impl Table {
         self.has_first_player_token = true;
     }
 
+    /// Whether the first player token is still in the center.
+    pub(crate) const fn has_first_player_token(&self) -> bool {
+        self.has_first_player_token
+    }
+
     /// Tiles in a source.
     pub(crate) fn tiles(&self, source: Source) -> &TileCounts {
         match source {

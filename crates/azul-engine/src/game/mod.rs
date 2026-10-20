@@ -111,6 +111,12 @@ impl Game {
         self.table.tiles(source)
     }
 
+    /// Whether the first player token still waits in the center this round.
+    #[must_use]
+    pub const fn is_first_player_token_in_center(&self) -> bool {
+        self.table.has_first_player_token()
+    }
+
     /// Current round, starting at 1.
     #[must_use]
     pub const fn round(&self) -> u8 {
@@ -488,6 +494,26 @@ mod tests {
             let chosen = game.legal_moves()[0];
             game.play(chosen).expect("legal move");
         }
+    }
+
+    #[test]
+    fn first_player_token_starts_in_center() {
+        assert!(Game::new(59).is_first_player_token_in_center());
+    }
+
+    #[test]
+    fn first_player_token_leaves_center_with_first_center_pick() {
+        let mut game = Game::new(59);
+        game.play(game.legal_moves()[0]).expect("legal move");
+        let center_pick = game
+            .legal_moves()
+            .into_iter()
+            .find(|candidate| candidate.source == Source::Center)
+            .expect("factory leftovers are in the center");
+
+        game.play(center_pick).expect("legal move");
+
+        assert!(!game.is_first_player_token_in_center());
     }
 
     #[test]
