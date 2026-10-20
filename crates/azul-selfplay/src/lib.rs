@@ -1,6 +1,8 @@
 //! Self-play: the search plays both sides and every position becomes a
 //! training sample (search visit shares as policy, final result as value).
 
+use std::ops::Range;
+
 use azul_encoding::{MOVE_SLOTS, Position, Sample, encode, slot_of};
 use azul_engine::{Game, Move, PlayerId};
 use azul_mcts::{
@@ -35,6 +37,58 @@ pub fn play_game(config: SelfPlayConfig, seed: u64) -> Vec<Sample> {
         game.resolve(&evaluation);
     }
     game.into_samples()
+}
+
+/// Settings of [`play_concurrently`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConcurrentConfig {
+    /// Search run before every move.
+    pub search: SearchConfig,
+    /// Opening moves drawn in proportion to visits.
+    pub sampled_moves: u32,
+    /// Games in progress at once, hence the largest batch of leaves.
+    pub concurrency: usize,
+}
+
+/// Plays the games of `seeds`, `config.concurrency` at a time. The pending
+/// leaves of all running games go to `evaluate_batch` together, which must
+/// answer them in order; `on_finished` receives each game as it ends.
+pub fn play_concurrently(
+    config: ConcurrentConfig,
+    mut seeds: Range<u64>,
+    mut evaluate_batch: impl FnMut(&[LeafRequest]) -> Vec<Evaluation>,
+    mut on_finished: impl FnMut(u64, Vec<Sample>),
+) {
+    let start = |seed| {
+        (
+            seed,
+            SelfPlayGame::new(config.search, config.sampled_moves, seed),
+        )
+    };
+    let mut running: Vec<(u64, SelfPlayGame)> =
+        seeds.by_ref().take(config.concurrency).map(start).collect();
+    let mut requests = Vec::with_capacity(config.concurrency);
+    loop {
+        requests.clear();
+        let mut index = 0;
+        while index < running.len() {
+            if let Some(request) = running[index].1.request() {
+                requests.push(request);
+                index += 1;
+                continue;
+            }
+            let (seed, finished) = running.swap_remove(index);
+            on_finished(seed, finished.into_samples());
+            running.extend(seeds.next().map(start));
+        }
+        if running.is_empty() {
+            return;
+        }
+        let evaluations = evaluate_batch(&requests);
+        for ((_, game), evaluation) in running.iter_mut().zip(&evaluations) {
+            game.resolve(evaluation);
+        }
+    }
 }
 
 /// A position as recorded before its move: encoding, visit shares, mover.
@@ -204,6 +258,67 @@ mod tests {
         let losses = samples.iter().filter(|sample| sample.value == 0.0).count();
         let draws = samples.iter().filter(|sample| sample.value == 0.5).count();
         assert!(draws == samples.len() || (wins > 0 && losses > 0));
+    }
+
+    const CONCURRENT: ConcurrentConfig = ConcurrentConfig {
+        search: SearchConfig {
+            iterations: 12,
+            exploration: 1.5,
+            selection: azul_mcts::Selection::Puct,
+        },
+        sampled_moves: 4,
+        concurrency: 3,
+    };
+
+    /// Deterministic leaf judge: heuristic value, uniform priors.
+    fn judge(request: &LeafRequest) -> Evaluation {
+        let share = 1.0 / request.moves.len().max(1) as f32;
+        Evaluation {
+            value: azul_mcts::heuristic::position_value(&request.game),
+            priors: vec![share; request.moves.len()],
+        }
+    }
+
+    fn alone(seed: u64) -> Vec<Sample> {
+        let mut game = SelfPlayGame::new(CONCURRENT.search, CONCURRENT.sampled_moves, seed);
+        while let Some(request) = game.request() {
+            game.resolve(&judge(&request));
+        }
+        game.into_samples()
+    }
+
+    fn concurrently(seeds: std::ops::Range<u64>) -> (Vec<(u64, Vec<Sample>)>, usize) {
+        let mut finished = Vec::new();
+        let mut largest_batch = 0;
+        play_concurrently(
+            CONCURRENT,
+            seeds,
+            |requests| {
+                largest_batch = largest_batch.max(requests.len());
+                requests.iter().map(judge).collect()
+            },
+            |seed, samples| finished.push((seed, samples)),
+        );
+        (finished, largest_batch)
+    }
+
+    #[test]
+    fn concurrent_games_match_games_played_alone() {
+        let (mut finished, _) = concurrently(10..17);
+        finished.sort_by_key(|(seed, _)| *seed);
+
+        let seeds: Vec<u64> = finished.iter().map(|(seed, _)| *seed).collect();
+        assert_eq!(seeds, (10..17).collect::<Vec<_>>());
+        for (seed, samples) in finished {
+            assert_eq!(samples, alone(seed), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn batches_never_exceed_the_concurrency() {
+        let (_, largest_batch) = concurrently(0..7);
+
+        assert_eq!(largest_batch, CONCURRENT.concurrency);
     }
 
     #[test]
