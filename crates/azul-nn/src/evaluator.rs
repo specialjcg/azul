@@ -1,9 +1,9 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use azul_encoding::{encode, slot_of};
+use azul_encoding::{MOVE_SLOTS, Position, encode, slot_of};
 use azul_engine::{Game, Move, PlayerId};
-use azul_mcts::{Evaluation, Evaluator, Value};
+use azul_mcts::{Evaluation, Evaluator, LeafRequest, Value};
 use burn::module::Module;
 use burn::prelude::*;
 
@@ -37,36 +37,76 @@ impl NetworkEvaluator {
     }
 }
 
-impl Evaluator for NetworkEvaluator {
-    fn evaluate(&mut self, game: Game, moves: &[Move]) -> Evaluation {
-        if let Some(outcome) = game.outcome() {
-            return Evaluation {
-                value: Value::from_outcome(outcome),
-                priors: Vec::new(),
-            };
+impl NetworkEvaluator {
+    /// Evaluates every request with one network call; finished games get
+    /// their exact result.
+    #[must_use]
+    pub fn evaluate_batch(&self, requests: &[LeafRequest]) -> Vec<Evaluation> {
+        let positions: Vec<Position> = requests
+            .iter()
+            .filter(|request| request.game.outcome().is_none())
+            .map(|request| encode(&request.game))
+            .collect();
+        let mut predictions = self.predict(&positions).into_iter();
+        requests
+            .iter()
+            .map(|request| match request.game.outcome() {
+                Some(outcome) => Evaluation {
+                    value: Value::from_outcome(outcome),
+                    priors: Vec::new(),
+                },
+                None => {
+                    let (mover_value, logits) =
+                        predictions.next().expect("one prediction per open game");
+                    from_prediction(request, mover_value, &logits)
+                }
+            })
+            .collect()
+    }
+
+    /// Win probability of the player to move and move logits, per position.
+    fn predict(&self, positions: &[Position]) -> Vec<(f32, Vec<f32>)> {
+        if positions.is_empty() {
+            return Vec::new();
         }
-        let (tokens, token_types) = position_tensors(&[&encode(&game)], &self.device);
+        let position_refs: Vec<&Position> = positions.iter().collect();
+        let (tokens, token_types) = position_tensors(&position_refs, &self.device);
         let prediction = self.network.forward(tokens, token_types);
-        let mover_value = f64::from(first_float(prediction.value));
-        let first_player_value = match game.current_player() {
-            PlayerId::First => mover_value,
-            PlayerId::Second => 1.0 - mover_value,
-        };
-        let logits: Vec<f32> = prediction
-            .policy_logits
-            .into_data()
-            .try_to_vec()
-            .expect("logits are f32");
-        Evaluation {
-            value: Value::for_first_player(first_player_value),
-            priors: softmax_over(&logits, moves),
-        }
+        let values = floats(prediction.value);
+        let logits = floats(prediction.policy_logits);
+        values
+            .into_iter()
+            .zip(logits.chunks(MOVE_SLOTS).map(<[f32]>::to_vec))
+            .collect()
     }
 }
 
-fn first_float(tensor: Tensor<2>) -> f32 {
-    let values: Vec<f32> = tensor.into_data().try_to_vec().expect("value is f32");
-    values[0]
+impl Evaluator for NetworkEvaluator {
+    fn evaluate(&mut self, game: Game, moves: &[Move]) -> Evaluation {
+        let request = LeafRequest {
+            game,
+            moves: moves.to_vec(),
+        };
+        self.evaluate_batch(&[request])
+            .pop()
+            .expect("one evaluation per request")
+    }
+}
+
+fn from_prediction(request: &LeafRequest, mover_value: f32, logits: &[f32]) -> Evaluation {
+    let mover_value = f64::from(mover_value);
+    let first_player_value = match request.game.current_player() {
+        PlayerId::First => mover_value,
+        PlayerId::Second => 1.0 - mover_value,
+    };
+    Evaluation {
+        value: Value::for_first_player(first_player_value),
+        priors: softmax_over(logits, &request.moves),
+    }
+}
+
+fn floats<const D: usize>(tensor: Tensor<D>) -> Vec<f32> {
+    tensor.into_data().try_to_vec().expect("tensor holds f32")
 }
 
 /// Probabilities of `moves` alone, from the logits of every move slot.
@@ -133,6 +173,44 @@ mod tests {
 
         let for_mover = evaluation.value.for_player(PlayerId::Second);
         assert!((for_mover - f64::from(raw[0])).abs() < 1e-6);
+    }
+
+    fn finished_game() -> Game {
+        let mut game = Game::new(2);
+        while let Some(&chosen) = game.legal_moves().first() {
+            game.play(chosen).expect("legal move");
+        }
+        game
+    }
+
+    fn request(game: Game) -> LeafRequest {
+        let moves = game.legal_moves();
+        LeafRequest { game, moves }
+    }
+
+    #[test]
+    fn batch_matches_one_by_one_evaluation() {
+        let mut evaluator = evaluator();
+        let requests = vec![
+            request(Game::new(1)),
+            request(finished_game()),
+            request(second_player_to_move()),
+        ];
+
+        let batched = evaluator.evaluate_batch(&requests);
+
+        assert_eq!(batched.len(), requests.len());
+        for (request, batched) in requests.iter().zip(&batched) {
+            let single = evaluator.evaluate(request.game.clone(), &request.moves);
+            let value_gap = (single.value.for_player(PlayerId::First)
+                - batched.value.for_player(PlayerId::First))
+            .abs();
+            assert!(value_gap < 1e-5, "value gap {value_gap}");
+            assert_eq!(single.priors.len(), batched.priors.len());
+            for (one, other) in single.priors.iter().zip(&batched.priors) {
+                assert!((one - other).abs() < 1e-5, "prior {one} vs {other}");
+            }
+        }
     }
 
     #[test]
