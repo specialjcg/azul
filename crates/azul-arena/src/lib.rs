@@ -2,6 +2,9 @@
 
 mod spec;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+
 use azul_engine::{Game, Outcome, PlayerId};
 use azul_mcts::Agent;
 
@@ -52,32 +55,81 @@ pub fn play_game(seats: [&mut dyn Agent; 2], seed: u64) -> Outcome {
     game.outcome().expect("loop ends when the game is over")
 }
 
-/// Plays `games` games, game `seed` built by the factories from that seed.
-/// The contender moves first in even games, second in odd ones.
+/// Plays `games` games on `workers` threads, the agents of game `seed`
+/// built by the factories from that seed. The contender moves first in even
+/// games, second in odd ones. The result does not depend on `workers`.
 pub fn play_match(
-    mut contender: impl FnMut(u64) -> Box<dyn Agent>,
-    mut opponent: impl FnMut(u64) -> Box<dyn Agent>,
+    contender: impl Fn(u64) -> Box<dyn Agent> + Sync,
+    opponent: impl Fn(u64) -> Box<dyn Agent> + Sync,
     games: u64,
+    workers: usize,
 ) -> MatchResult {
-    let mut result = MatchResult::default();
-    for seed in 0..games {
-        let mut contender_agent = contender(seed);
-        let mut opponent_agent = opponent(seed);
-        let contender_agent: &mut dyn Agent = contender_agent.as_mut();
-        let opponent_agent: &mut dyn Agent = opponent_agent.as_mut();
-        let contender_moves_first = seed % 2 == 0;
-        let (seats, contender_seat) = if contender_moves_first {
-            ([contender_agent, opponent_agent], PlayerId::First)
-        } else {
-            ([opponent_agent, contender_agent], PlayerId::Second)
-        };
-        match play_game(seats, seed) {
-            Outcome::Winner(winner) if winner == contender_seat => result.contender_wins += 1,
-            Outcome::Winner(_) => result.opponent_wins += 1,
-            Outcome::Draw => result.draws += 1,
+    let next_seed = AtomicU64::new(0);
+    let worker = || {
+        let mut result = MatchResult::default();
+        loop {
+            let seed = next_seed.fetch_add(1, Ordering::Relaxed);
+            if seed >= games {
+                return result;
+            }
+            result.record(play_seeded_game(&contender, &opponent, seed));
+        }
+    };
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers.max(1)).map(|_| scope.spawn(worker)).collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("arena worker panicked"))
+            .fold(MatchResult::default(), MatchResult::merge)
+    })
+}
+
+/// Result of game `seed` for the contender.
+fn play_seeded_game(
+    contender: &impl Fn(u64) -> Box<dyn Agent>,
+    opponent: &impl Fn(u64) -> Box<dyn Agent>,
+    seed: u64,
+) -> GameResult {
+    let mut contender_agent = contender(seed);
+    let mut opponent_agent = opponent(seed);
+    let contender_agent: &mut dyn Agent = contender_agent.as_mut();
+    let opponent_agent: &mut dyn Agent = opponent_agent.as_mut();
+    let contender_moves_first = seed.is_multiple_of(2);
+    let (seats, contender_seat) = if contender_moves_first {
+        ([contender_agent, opponent_agent], PlayerId::First)
+    } else {
+        ([opponent_agent, contender_agent], PlayerId::Second)
+    };
+    match play_game(seats, seed) {
+        Outcome::Winner(winner) if winner == contender_seat => GameResult::Win,
+        Outcome::Winner(_) => GameResult::Loss,
+        Outcome::Draw => GameResult::Draw,
+    }
+}
+
+/// One game from the contender's point of view.
+enum GameResult {
+    Win,
+    Loss,
+    Draw,
+}
+
+impl MatchResult {
+    fn record(&mut self, game: GameResult) {
+        match game {
+            GameResult::Win => self.contender_wins += 1,
+            GameResult::Loss => self.opponent_wins += 1,
+            GameResult::Draw => self.draws += 1,
         }
     }
-    result
+
+    const fn merge(self, other: Self) -> Self {
+        Self {
+            contender_wins: self.contender_wins + other.contender_wins,
+            opponent_wins: self.opponent_wins + other.opponent_wins,
+            draws: self.draws + other.draws,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -92,9 +144,17 @@ mod tests {
 
     #[test]
     fn match_plays_every_game() {
-        let result = play_match(random, random, 6);
+        let result = play_match(random, random, 6, 1);
 
         assert_eq!(result.games(), 6);
+    }
+
+    #[test]
+    fn workers_do_not_change_the_result() {
+        assert_eq!(
+            play_match(random, random, 9, 4),
+            play_match(random, random, 9, 1)
+        );
     }
 
     #[test]

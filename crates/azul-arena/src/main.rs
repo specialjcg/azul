@@ -1,5 +1,6 @@
 //! `azul-arena <games> <contender> <opponent>`, agents being `random` or `mcts:<iterations>`.
 
+use std::thread;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
@@ -22,6 +23,7 @@ fn main() -> Result<()> {
         |seed| contender_agent.build(seed),
         |seed| opponent_agent.build(seed + OPPONENT_SEED_OFFSET),
         games,
+        thread::available_parallelism().map_or(1, usize::from),
     );
     println!(
         "{contender} vs {opponent}: {} wins, {} losses, {} draws, score {:.1} % ({:.1?})",
