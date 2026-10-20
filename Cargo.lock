@@ -405,6 +405,7 @@ dependencies = [
  "anyhow",
  "azul-encoding",
  "azul-engine",
+ "azul-mcts",
  "burn",
  "rand_chacha 0.10.0",
 ]
