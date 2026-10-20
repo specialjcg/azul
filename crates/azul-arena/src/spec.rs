@@ -4,7 +4,7 @@ use std::str::FromStr;
 use anyhow::Result;
 use azul_mcts::{
     Agent, Evaluator, GreedyPolicy, Horizon, Mcts, MctsAgent, Playout, RandomAgent, SearchConfig,
-    Selection, UniformPolicy,
+    UniformPolicy,
 };
 use azul_nn::{ModelConfig, NetworkEvaluator, default_device};
 use thiserror::Error;
@@ -26,9 +26,6 @@ pub struct PlayoutSpec {
     /// Where simulations stop.
     pub horizon: Horizon,
 }
-
-/// Exploration constant for network-guided search.
-const PUCT_EXPLORATION: f64 = 1.5;
 
 /// Command-line description of an agent:
 /// `random`, `mcts:<iterations>[:<random|greedy>[:<rounds>]]` or
@@ -171,14 +168,11 @@ impl PreparedAgent {
             Self::Puct {
                 iterations,
                 evaluator,
-            } => {
-                let config = SearchConfig {
-                    iterations: *iterations,
-                    exploration: PUCT_EXPLORATION,
-                    selection: Selection::Puct,
-                };
-                mcts_agent(config, evaluator.as_ref().clone(), seed)
-            }
+            } => mcts_agent(
+                SearchConfig::puct(*iterations),
+                evaluator.as_ref().clone(),
+                seed,
+            ),
         }
     }
 }

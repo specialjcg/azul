@@ -26,6 +26,21 @@ pub struct SearchConfig {
     pub selection: Selection,
 }
 
+impl SearchConfig {
+    /// Exploration constant suited to network priors.
+    pub const PUCT_EXPLORATION: f64 = 1.5;
+
+    /// Prior-guided search of `iterations` simulations.
+    #[must_use]
+    pub const fn puct(iterations: u32) -> Self {
+        Self {
+            iterations,
+            exploration: Self::PUCT_EXPLORATION,
+            selection: Selection::Puct,
+        }
+    }
+}
+
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
