@@ -2,16 +2,31 @@ use azul_engine::{Game, Move};
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 
-use crate::tree::{NodeId, Tree};
+use crate::tree::{Edge, NodeId, Tree};
 use crate::{Evaluator, Value};
+
+/// Value assumed for a move never played, between a loss and a win.
+const UNVISITED_VALUE: f64 = 0.5;
+
+/// How the search picks the move to follow at each node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Selection {
+    /// Try every move once, then upper confidence bound. Ignores priors.
+    #[default]
+    Uct,
+    /// AlphaZero rule: value plus exploration weighted by the move prior.
+    Puct,
+}
 
 /// Tunable search parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SearchConfig {
     /// Number of simulations per move.
     pub iterations: u32,
-    /// UCT exploration constant.
+    /// Exploration constant of the selection rule.
     pub exploration: f64,
+    /// Selection rule.
+    pub selection: Selection,
 }
 
 impl Default for SearchConfig {
@@ -19,6 +34,7 @@ impl Default for SearchConfig {
         Self {
             iterations: 1_000,
             exploration: std::f64::consts::SQRT_2,
+            selection: Selection::Uct,
         }
     }
 }
@@ -73,9 +89,14 @@ impl<E: Evaluator> Mcts<E> {
 
     /// Runs `config.iterations` simulations from `game`.
     pub fn search(&mut self, game: &Game) -> SearchReport {
-        let mut tree = Tree::new(game.legal_moves());
-        if tree.node(Tree::ROOT).edges.is_empty() {
+        let root_moves = game.legal_moves();
+        if root_moves.is_empty() {
             return SearchReport::default();
+        }
+        let mut tree = Tree::new(root_moves.clone());
+        if self.config.selection == Selection::Puct {
+            let root_evaluation = self.evaluator.evaluate(game.clone(), &root_moves);
+            tree.set_priors(Tree::ROOT, &root_evaluation.priors);
         }
         for _ in 0..self.config.iterations {
             self.simulate(&mut tree, game);
@@ -95,39 +116,43 @@ impl<E: Evaluator> Mcts<E> {
             .map(|edge| edge.candidate)
             .collect();
         let evaluation = self.evaluator.evaluate(game, &leaf_moves);
+        tree.set_priors(leaf, &evaluation.priors);
         backpropagate(tree, leaf, evaluation.value);
     }
 
-    /// Selection by UCT, then expansion of one untried move.
+    /// Follows the selection rule down to an unplayed edge, which is expanded,
+    /// or to a node without moves (end of round or game).
     fn descend(&self, tree: &mut Tree, game: &mut Game) -> NodeId {
         let round = game.round();
         let mut node = Tree::ROOT;
         loop {
-            // Unplayed moves are tried last to first.
-            let unplayed = tree
-                .node(node)
-                .edges
-                .iter()
-                .rposition(|edge| edge.child.is_none());
-            if let Some(edge_index) = unplayed {
-                return expand(tree, node, edge_index, game, round);
-            }
-            let Some(child) = self.select_child(tree, node) else {
+            let Some(edge_index) = self.next_edge(tree, node) else {
                 return node;
             };
-            let (chosen, _) = tree
-                .node(child)
-                .arrival
-                .expect("children have an arrival move");
-            game.play(chosen)
+            let edge = tree.node(node).edges[edge_index];
+            let Some(child) = edge.child else {
+                return expand(tree, node, edge_index, game, round);
+            };
+            game.play(edge.candidate)
                 .expect("tree moves stay legal within a round");
             node = child;
         }
     }
 
-    fn select_child(&self, tree: &Tree, parent: NodeId) -> Option<NodeId> {
-        let parent_node = tree.node(parent);
-        let log_parent_visits = f64::from(parent_node.visits.max(1)).ln();
+    fn next_edge(&self, tree: &Tree, node: NodeId) -> Option<usize> {
+        match self.config.selection {
+            Selection::Uct => self.uct_edge(tree, node),
+            Selection::Puct => self.puct_edge(tree, node),
+        }
+    }
+
+    /// Last unplayed edge if any, else the best upper confidence bound.
+    fn uct_edge(&self, tree: &Tree, node: NodeId) -> Option<usize> {
+        let parent = tree.node(node);
+        if let Some(unplayed) = parent.edges.iter().rposition(|edge| edge.child.is_none()) {
+            return Some(unplayed);
+        }
+        let log_parent_visits = f64::from(parent.visits.max(1)).ln();
         let upper_bound = |child: NodeId| {
             let child_node = tree.node(child);
             let visits = f64::from(child_node.visits.max(1));
@@ -135,12 +160,34 @@ impl<E: Evaluator> Mcts<E> {
                 + self.config.exploration * (log_parent_visits / visits).sqrt()
         };
         // Tried order, as `max_by` keeps the last of equal scores.
-        parent_node
+        parent
             .edges
             .iter()
+            .enumerate()
             .rev()
-            .filter_map(|edge| edge.child)
-            .max_by(|left, right| upper_bound(*left).total_cmp(&upper_bound(*right)))
+            .filter_map(|(index, edge)| edge.child.map(|child| (index, upper_bound(child))))
+            .max_by(|left, right| left.1.total_cmp(&right.1))
+            .map(|(index, _)| index)
+    }
+
+    /// Edge maximizing mean value plus prior-weighted exploration.
+    fn puct_edge(&self, tree: &Tree, node: NodeId) -> Option<usize> {
+        let parent = tree.node(node);
+        let exploration_scale = self.config.exploration * f64::from(parent.visits).sqrt();
+        let score = |edge: &Edge| {
+            let (mean_value, visits) = edge.child.map_or((UNVISITED_VALUE, 0.0), |child| {
+                let child_node = tree.node(child);
+                let visits = f64::from(child_node.visits);
+                (child_node.total_value / visits.max(1.0), visits)
+            });
+            mean_value + exploration_scale * f64::from(edge.prior) / (1.0 + visits)
+        };
+        parent
+            .edges
+            .iter()
+            .enumerate()
+            .max_by(|left, right| score(left.1).total_cmp(&score(right.1)))
+            .map(|(index, _)| index)
     }
 }
 
@@ -203,6 +250,48 @@ mod tests {
     use crate::{Playout, UniformPolicy};
 
     const ITERATIONS: u32 = 200;
+
+    /// Neutral values, all prior mass on one move.
+    struct FavouriteMove(Move);
+
+    impl Evaluator for FavouriteMove {
+        fn evaluate(&mut self, _game: Game, moves: &[Move]) -> crate::Evaluation {
+            let priors = moves
+                .iter()
+                .map(|&candidate| if candidate == self.0 { 1.0 } else { 0.0 })
+                .collect();
+            crate::Evaluation {
+                value: crate::Value::for_first_player(0.5),
+                priors,
+            }
+        }
+    }
+
+    fn puct_search(game: &Game, favourite: Move) -> SearchReport {
+        let config = SearchConfig {
+            iterations: ITERATIONS,
+            exploration: 1.5,
+            selection: Selection::Puct,
+        };
+        Mcts::new(config, FavouriteMove(favourite), 6).search(game)
+    }
+
+    #[test]
+    fn puct_follows_a_strong_prior() {
+        let game = Game::new(10);
+        let favourite = game.legal_moves()[7];
+
+        assert_eq!(puct_search(&game, favourite).best_move(), Some(favourite));
+    }
+
+    #[test]
+    fn puct_root_visits_add_up_to_iterations() {
+        let game = Game::new(11);
+        let report = puct_search(&game, game.legal_moves()[3]);
+
+        let visits: u32 = report.moves.iter().map(|stats| stats.visits).sum();
+        assert_eq!(visits, ITERATIONS);
+    }
 
     fn mcts(seed: u64) -> Mcts<Playout<UniformPolicy>> {
         let config = SearchConfig {

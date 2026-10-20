@@ -4,10 +4,11 @@ use azul_engine::{Move, PlayerId};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NodeId(usize);
 
-/// A move available from a node and, once played, its child.
+/// A move available from a node, its prior and, once played, its child.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Edge {
     pub(crate) candidate: Move,
+    pub(crate) prior: f32,
     pub(crate) child: Option<NodeId>,
 }
 
@@ -53,6 +54,17 @@ impl Tree {
         &mut self.nodes[id.0]
     }
 
+    /// Replaces the priors of `id`'s edges; ignored unless there is one per edge.
+    pub(crate) fn set_priors(&mut self, id: NodeId, priors: &[f32]) {
+        let edges = &mut self.node_mut(id).edges;
+        if priors.len() != edges.len() {
+            return;
+        }
+        for (edge, &prior) in edges.iter_mut().zip(priors) {
+            edge.prior = prior;
+        }
+    }
+
     /// Creates the child behind `parent`'s edge `edge_index`, played by `mover`.
     pub(crate) fn add_child(
         &mut self,
@@ -76,11 +88,14 @@ impl Tree {
     }
 }
 
+/// Edges with a uniform prior until an evaluator provides one.
 fn unplayed_edges(moves: Vec<Move>) -> Vec<Edge> {
+    let prior = 1.0 / moves.len().max(1) as f32;
     moves
         .into_iter()
         .map(|candidate| Edge {
             candidate,
+            prior,
             child: None,
         })
         .collect()
