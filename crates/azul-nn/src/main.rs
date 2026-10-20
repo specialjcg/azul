@@ -1,7 +1,8 @@
 //! `azul-train <shard-dir> <model-file> [epochs]`
 //!
 //! Trains the network on every shard of `<shard-dir>`, holding out whole
-//! shards for validation, and saves the weights after each epoch.
+//! shards for validation, and keeps the weights of the epoch with the
+//! lowest validation loss.
 
 use std::fs::File;
 use std::io::BufReader;
@@ -51,6 +52,7 @@ fn main() -> Result<()> {
         TrainConfig::default(),
     );
     let mut shuffler = ChaCha8Rng::seed_from_u64(SHUFFLE_SEED);
+    let mut best_validation = f32::INFINITY;
     for epoch in 1..=epochs {
         let started = Instant::now();
         shuffle(&mut training, &mut shuffler);
@@ -60,11 +62,15 @@ fn main() -> Result<()> {
             "epoch {epoch}: train {train_losses:?}, validation {validation_losses:?} ({:.1?})",
             started.elapsed()
         );
-        trainer
-            .network()
-            .clone()
-            .save_file(PathBuf::from(model_file))
-            .context("cannot save model")?;
+        if validation_losses.total() < best_validation {
+            best_validation = validation_losses.total();
+            trainer
+                .network()
+                .clone()
+                .save_file(PathBuf::from(model_file))
+                .context("cannot save model")?;
+            eprintln!("epoch {epoch}: best validation so far, model saved");
+        }
     }
     Ok(())
 }
