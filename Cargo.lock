@@ -406,6 +406,7 @@ dependencies = [
  "azul-encoding",
  "azul-engine",
  "burn",
+ "rand_chacha 0.10.0",
 ]
 
 [[package]]

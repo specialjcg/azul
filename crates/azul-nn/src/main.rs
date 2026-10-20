@@ -1,0 +1,144 @@
+//! `azul-train <shard-dir> <model-file> [epochs]`
+//!
+//! Trains the network on every shard of `<shard-dir>`, holding out whole
+//! shards for validation, and saves the weights after each epoch.
+
+use std::fs::File;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use azul_encoding::{Sample, read_samples};
+use azul_nn::{AzulNet, Batch, Losses, ModelConfig, TrainConfig, Trainer, evaluate};
+use burn::module::Module;
+use burn::prelude::Device;
+use rand_chacha::ChaCha8Rng;
+use rand_chacha::rand_core::{Rng, SeedableRng};
+
+const BATCH_SIZE: usize = 512;
+/// One shard in this many is held out for validation.
+const VALIDATION_EVERY: usize = 20;
+const LOG_EVERY_STEPS: usize = 200;
+const DEFAULT_EPOCHS: usize = 10;
+const SHUFFLE_SEED: u64 = 0;
+
+fn main() -> Result<()> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let (shard_dir, model_file, epochs) = match arguments.as_slice() {
+        [shard_dir, model_file] => (shard_dir, model_file, DEFAULT_EPOCHS),
+        [shard_dir, model_file, epochs] => (
+            shard_dir,
+            model_file,
+            epochs
+                .parse()
+                .context("epochs must be a positive integer")?,
+        ),
+        _ => bail!("usage: azul-train <shard-dir> <model-file> [epochs]"),
+    };
+    let (mut training, validation) = load_split(Path::new(shard_dir))?;
+    eprintln!(
+        "{} training samples, {} validation samples",
+        training.len(),
+        validation.len()
+    );
+
+    let device = training_device();
+    let mut trainer = Trainer::new(
+        AzulNet::new(ModelConfig::default(), &device),
+        TrainConfig::default(),
+    );
+    let mut shuffler = ChaCha8Rng::seed_from_u64(SHUFFLE_SEED);
+    for epoch in 1..=epochs {
+        let started = Instant::now();
+        shuffle(&mut training, &mut shuffler);
+        let train_losses = train_epoch(&mut trainer, &training, &device);
+        let validation_losses = mean_losses(&validation, &device, |batch| {
+            evaluate(trainer.network(), batch)
+        });
+        eprintln!(
+            "epoch {epoch}: train {train_losses:?}, validation {validation_losses:?} ({:.1?})",
+            started.elapsed()
+        );
+        trainer
+            .network()
+            .clone()
+            .save_file(PathBuf::from(model_file))
+            .context("cannot save model")?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "cuda")]
+fn training_device() -> Device {
+    Device::cuda(0).autodiff()
+}
+
+#[cfg(not(feature = "cuda"))]
+fn training_device() -> Device {
+    Device::flex().autodiff()
+}
+
+/// Reads every shard; one shard in [`VALIDATION_EVERY`] goes to validation.
+fn load_split(shard_dir: &Path) -> Result<(Vec<Sample>, Vec<Sample>)> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(shard_dir)
+        .with_context(|| format!("cannot list {}", shard_dir.display()))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
+    paths.retain(|path| path.extension().is_some_and(|extension| extension == "bin"));
+    paths.sort();
+    let mut training = Vec::new();
+    let mut validation = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+        let samples = read_samples(BufReader::new(file))
+            .with_context(|| format!("bad shard {}", path.display()))?;
+        let destination = if index % VALIDATION_EVERY == 0 {
+            &mut validation
+        } else {
+            &mut training
+        };
+        destination.extend(samples);
+    }
+    Ok((training, validation))
+}
+
+/// Fisher-Yates shuffle.
+fn shuffle(samples: &mut [Sample], shuffler: &mut ChaCha8Rng) {
+    for last in (1..samples.len()).rev() {
+        let other = (shuffler.next_u64() % (last as u64 + 1)) as usize;
+        samples.swap(last, other);
+    }
+}
+
+fn train_epoch(trainer: &mut Trainer, samples: &[Sample], device: &Device) -> Losses {
+    let mut step = 0;
+    mean_losses(samples, device, |batch| {
+        let losses = trainer.step(batch);
+        step += 1;
+        if step % LOG_EVERY_STEPS == 0 {
+            eprintln!("  step {step}: {losses:?}");
+        }
+        losses
+    })
+}
+
+/// Sample-weighted mean of `per_batch` over consecutive batches.
+fn mean_losses(
+    samples: &[Sample],
+    device: &Device,
+    mut per_batch: impl FnMut(Batch) -> Losses,
+) -> Losses {
+    let mut policy_sum = 0.0;
+    let mut value_sum = 0.0;
+    for chunk in samples.chunks(BATCH_SIZE) {
+        let losses = per_batch(Batch::new(chunk, device));
+        policy_sum += losses.policy * chunk.len() as f32;
+        value_sum += losses.value * chunk.len() as f32;
+    }
+    let count = samples.len().max(1) as f32;
+    Losses {
+        policy: policy_sum / count,
+        value: value_sum / count,
+    }
+}
