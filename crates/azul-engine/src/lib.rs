@@ -5,9 +5,15 @@
 
 pub mod board;
 mod color;
+mod game;
+mod moves;
 mod row;
+mod score;
 mod tiles;
 
 pub use color::Color;
+pub use game::{Game, IllegalMove, Outcome, PlayerId};
+pub use moves::{Destination, FACTORY_COUNT, FactoryId, Move, Source};
 pub use row::Row;
+pub use score::Score;
 pub use tiles::TileCounts;

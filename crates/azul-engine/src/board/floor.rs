@@ -43,6 +43,12 @@ impl Floor {
         std::mem::take(self).tiles
     }
 
+    /// Tiles on the floor, token excluded.
+    #[cfg(test)]
+    pub(crate) fn tile_count(&self) -> u8 {
+        self.tiles.total()
+    }
+
     fn occupied_slots(&self) -> u8 {
         self.tiles.total() + u8::from(self.has_first_player_token)
     }

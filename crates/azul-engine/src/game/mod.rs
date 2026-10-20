@@ -1,0 +1,378 @@
+//! A full two-player game: drafting turns, end of round, end of game.
+
+mod supply;
+mod table;
+
+use std::cmp::Ordering;
+
+use thiserror::Error;
+
+use crate::board::PlayerBoard;
+use crate::{Color, Destination, Move, Row, Source, TileCounts};
+use supply::Supply;
+use table::Table;
+
+/// One of the two players.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PlayerId {
+    /// The player who starts the game.
+    First,
+    /// The other player.
+    Second,
+}
+
+impl PlayerId {
+    /// The opponent.
+    #[must_use]
+    pub const fn opponent(self) -> Self {
+        match self {
+            Self::First => Self::Second,
+            Self::Second => Self::First,
+        }
+    }
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Final result of a game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Outcome {
+    /// One player won (on score, then on complete rows).
+    Winner(PlayerId),
+    /// Same score and same number of complete rows.
+    Draw,
+}
+
+/// Why a move was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum IllegalMove {
+    /// The game is already over.
+    #[error("game is over")]
+    GameOver,
+    /// The source holds no tile of that color.
+    #[error("source has no {0:?} tile")]
+    ColorNotInSource(Color),
+    /// The pattern line holds another color, is full, or the wall row has the color.
+    #[error("row {0:?} cannot take {1:?}")]
+    RowRefusesColor(Row, Color),
+}
+
+/// Complete game state. Cloning it is cheap enough for tree search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Game {
+    boards: [PlayerBoard; 2],
+    table: Table,
+    supply: Supply,
+    current_player: PlayerId,
+    next_round_first_player: PlayerId,
+    outcome: Option<Outcome>,
+}
+
+impl Game {
+    /// Starts a game whose every draw is determined by `seed`.
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        let mut supply = Supply::new(seed);
+        let mut table = Table::default();
+        table.refill(&mut supply);
+        Self {
+            boards: [PlayerBoard::default(); 2],
+            table,
+            supply,
+            current_player: PlayerId::First,
+            next_round_first_player: PlayerId::First,
+            outcome: None,
+        }
+    }
+
+    /// Player whose turn it is.
+    #[must_use]
+    pub const fn current_player(&self) -> PlayerId {
+        self.current_player
+    }
+
+    /// Board of `player`.
+    #[must_use]
+    pub const fn board(&self, player: PlayerId) -> &PlayerBoard {
+        &self.boards[player.index()]
+    }
+
+    /// Tiles currently in `source`.
+    #[must_use]
+    pub fn tiles(&self, source: Source) -> &TileCounts {
+        self.table.tiles(source)
+    }
+
+    /// Result, once the game is over.
+    #[must_use]
+    pub const fn outcome(&self) -> Option<Outcome> {
+        self.outcome
+    }
+
+    /// Every move the current player may make. Empty once the game is over.
+    #[must_use]
+    pub fn legal_moves(&self) -> Vec<Move> {
+        if self.outcome.is_some() {
+            return Vec::new();
+        }
+        let board = self.board(self.current_player);
+        self.table
+            .picks()
+            .flat_map(|(source, color)| {
+                Row::ALL
+                    .into_iter()
+                    .filter(move |&row| board.can_receive(row, color))
+                    .map(Destination::PatternLine)
+                    .chain(std::iter::once(Destination::Floor))
+                    .map(move |destination| Move {
+                        source,
+                        color,
+                        destination,
+                    })
+            })
+            .collect()
+    }
+
+    /// Plays a move, then resolves the end of round and end of game if reached.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IllegalMove`] when the game is over, the source lacks the
+    /// color, or the chosen row cannot take it. The state is then unchanged.
+    pub fn play(&mut self, chosen: Move) -> Result<(), IllegalMove> {
+        self.check(chosen)?;
+        let player = self.current_player;
+        let taken = self.table.take(chosen.source, chosen.color);
+        let board = &mut self.boards[player.index()];
+        if taken.with_first_player_token {
+            board.take_first_player_token();
+            self.next_round_first_player = player;
+        }
+        let overflow = board.receive(chosen.color, taken.amount, chosen.destination);
+        let mut discarded = TileCounts::default();
+        discarded.add(chosen.color, overflow);
+        self.supply.discard(&mut discarded);
+
+        if self.table.is_empty() {
+            self.end_round();
+        } else {
+            self.current_player = player.opponent();
+        }
+        Ok(())
+    }
+
+    fn check(&self, chosen: Move) -> Result<(), IllegalMove> {
+        if self.outcome.is_some() {
+            return Err(IllegalMove::GameOver);
+        }
+        if self.table.tiles(chosen.source).count(chosen.color) == 0 {
+            return Err(IllegalMove::ColorNotInSource(chosen.color));
+        }
+        if let Destination::PatternLine(row) = chosen.destination
+            && !self
+                .board(self.current_player)
+                .can_receive(row, chosen.color)
+        {
+            return Err(IllegalMove::RowRefusesColor(row, chosen.color));
+        }
+        Ok(())
+    }
+
+    fn end_round(&mut self) {
+        for board in &mut self.boards {
+            let mut discarded = board.tile_wall();
+            self.supply.discard(&mut discarded);
+        }
+        if self
+            .boards
+            .iter()
+            .any(|board| board.wall().has_complete_row())
+        {
+            for board in &mut self.boards {
+                board.apply_end_bonus();
+            }
+            self.outcome = Some(self.decide_outcome());
+            return;
+        }
+        self.table.refill(&mut self.supply);
+        self.current_player = self.next_round_first_player;
+    }
+
+    /// Highest score wins; ties go to the most complete rows.
+    fn decide_outcome(&self) -> Outcome {
+        let ranking = |player: PlayerId| {
+            let board = self.board(player);
+            (board.score(), board.wall().complete_row_count())
+        };
+        match ranking(PlayerId::First).cmp(&ranking(PlayerId::Second)) {
+            Ordering::Greater => Outcome::Winner(PlayerId::First),
+            Ordering::Less => Outcome::Winner(PlayerId::Second),
+            Ordering::Equal => Outcome::Draw,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rand_chacha::ChaCha8Rng;
+    use rand_chacha::rand_core::{Rng, SeedableRng};
+
+    use super::*;
+    use crate::FactoryId;
+
+    const TOTAL_TILES: u32 = 100;
+    const MOVE_LIMIT: usize = 1_000;
+
+    fn first_factory() -> Source {
+        Source::Factory(FactoryId::new(0).expect("factory 0 exists"))
+    }
+
+    fn tile_count(game: &Game) -> u32 {
+        game.boards.iter().map(PlayerBoard::tile_count).sum::<u32>()
+            + game.table.tile_count()
+            + game.supply.tile_count()
+    }
+
+    /// Plays uniformly random legal moves until the game ends.
+    fn play_random_game(seed: u64, mut after_each_move: impl FnMut(&Game)) -> Game {
+        let mut game = Game::new(seed);
+        let mut chooser = ChaCha8Rng::seed_from_u64(seed);
+        for _ in 0..MOVE_LIMIT {
+            let moves = game.legal_moves();
+            let Some(&chosen) = moves.get(chooser.next_u64() as usize % moves.len().max(1)) else {
+                break;
+            };
+            game.play(chosen).expect("legal moves are playable");
+            after_each_move(&game);
+        }
+        game
+    }
+
+    #[test]
+    fn new_game_fills_factories_and_first_player_starts() {
+        let game = Game::new(5);
+
+        assert_eq!(game.current_player(), PlayerId::First);
+        assert_eq!(game.tiles(first_factory()).total(), 4);
+        assert!(game.tiles(Source::Center).is_empty());
+        assert_eq!(game.outcome(), None);
+    }
+
+    #[test]
+    fn same_seed_gives_same_game() {
+        assert_eq!(Game::new(9), Game::new(9));
+    }
+
+    #[test]
+    fn every_legal_move_takes_an_available_color() {
+        let game = Game::new(11);
+
+        let moves = game.legal_moves();
+
+        assert!(!moves.is_empty());
+        assert!(
+            moves
+                .iter()
+                .all(|chosen| game.tiles(chosen.source).count(chosen.color) > 0)
+        );
+        assert!(
+            moves
+                .iter()
+                .any(|chosen| chosen.destination == Destination::Floor)
+        );
+    }
+
+    #[test]
+    fn rejects_color_absent_from_source() {
+        let mut game = Game::new(13);
+        let absent = Color::ALL
+            .into_iter()
+            .find(|&color| game.tiles(first_factory()).count(color) == 0)
+            .expect("a factory of four tiles lacks at least one color");
+        let before = game.clone();
+
+        let result = game.play(Move {
+            source: first_factory(),
+            color: absent,
+            destination: Destination::Floor,
+        });
+
+        assert_eq!(result, Err(IllegalMove::ColorNotInSource(absent)));
+        assert_eq!(game, before);
+    }
+
+    #[test]
+    fn rejects_row_holding_another_color() {
+        let mut game = Game::new(17);
+        let first_color = game
+            .tiles(first_factory())
+            .colors()
+            .next()
+            .expect("factory is full");
+        let row = Row::new(4).expect("row 4 exists");
+        game.play(Move {
+            source: first_factory(),
+            color: first_color,
+            destination: Destination::PatternLine(row),
+        })
+        .expect("empty line takes any color");
+        game.current_player = PlayerId::First;
+        let other_color = game
+            .tiles(Source::Center)
+            .colors()
+            .find(|&color| color != first_color)
+            .expect("center holds the factory's other colors");
+
+        let result = game.play(Move {
+            source: Source::Center,
+            color: other_color,
+            destination: Destination::PatternLine(row),
+        });
+
+        assert_eq!(result, Err(IllegalMove::RowRefusesColor(row, other_color)));
+    }
+
+    #[test]
+    fn turns_alternate_within_a_round() {
+        let mut game = Game::new(19);
+        let chosen = game.legal_moves()[0];
+
+        game.play(chosen).expect("legal move");
+
+        assert_eq!(game.current_player(), PlayerId::Second);
+    }
+
+    #[test]
+    fn random_game_ends_with_an_outcome() {
+        let game = play_random_game(23, |_| {});
+
+        assert!(game.outcome().is_some());
+        assert!(game.legal_moves().is_empty());
+        assert!(
+            [PlayerId::First, PlayerId::Second]
+                .into_iter()
+                .any(|player| game.board(player).wall().has_complete_row())
+        );
+    }
+
+    #[test]
+    fn finished_game_rejects_moves() {
+        let mut game = play_random_game(29, |_| {});
+        let any_move = Move {
+            source: Source::Center,
+            color: Color::Blue,
+            destination: Destination::Floor,
+        };
+
+        assert_eq!(game.play(any_move), Err(IllegalMove::GameOver));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn tiles_are_never_created_nor_lost(seed in proptest::prelude::any::<u64>()) {
+            play_random_game(seed, |game| assert_eq!(tile_count(game), TOTAL_TILES));
+        }
+    }
+}

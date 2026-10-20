@@ -7,7 +7,7 @@ const COLUMN_BONUS: u16 = 7;
 const COLOR_BONUS: u16 = 10;
 
 /// The 5×5 wall, one bit per cell. Cell colors follow the fixed Azul pattern.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct Wall(u32);
 
 impl Wall {
@@ -61,6 +61,12 @@ impl Wall {
         bonus(self.complete_row_count(), ROW_BONUS)
             + bonus(complete_columns, COLUMN_BONUS)
             + bonus(complete_colors, COLOR_BONUS)
+    }
+
+    /// Tiles on the wall.
+    #[cfg(test)]
+    pub(crate) const fn tile_count(&self) -> u32 {
+        self.0.count_ones()
     }
 
     const fn bit(row_index: usize, column: usize) -> u32 {

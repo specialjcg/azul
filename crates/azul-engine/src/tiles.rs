@@ -35,6 +35,12 @@ impl TileCounts {
         self.0[color.index()] += amount;
     }
 
+    /// Removes one tile of `color`.
+    pub fn remove(&mut self, color: Color) {
+        debug_assert!(self.count(color) > 0, "no {color:?} tile to remove");
+        self.0[color.index()] -= 1;
+    }
+
     /// Moves every tile of `other` into `self`.
     pub fn absorb(&mut self, other: &mut Self) {
         for color in Color::ALL {
