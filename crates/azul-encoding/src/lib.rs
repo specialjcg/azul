@@ -6,9 +6,11 @@
 
 mod moves;
 mod position;
+mod shard;
 
 pub use moves::{
     DESTINATION_COUNT, MOVE_SLOTS, MOVES_PER_SOURCE, SOURCE_COUNT, legal_mask, move_from_slot,
     slot_of,
 };
 pub use position::{FEATURE_COUNT, Position, TOKEN_COUNT, TOKEN_TYPE_COUNT, TOKEN_TYPES, encode};
+pub use shard::{Sample, ShardError, read_samples, write_samples};
