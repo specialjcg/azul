@@ -1,7 +1,8 @@
-//! `azul-train <shard-dir> <model-file> [epochs]`
+//! `azul-train <shard-dir> <model-file> [epochs [init-model]]`
 //!
-//! Trains the network on every shard of `<shard-dir>`, holding out whole
-//! shards for validation, and keeps the weights of the epoch with the
+//! Trains the network on every shard of `<shard-dir>`, from `init-model`'s
+//! weights if given, else from scratch. Whole shards are held out for
+//! validation, and keeps the weights of the epoch with the
 //! lowest validation loss.
 
 use std::fs::File;
@@ -28,16 +29,16 @@ const SHUFFLE_SEED: u64 = 0;
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let (shard_dir, model_file, epochs) = match arguments.as_slice() {
-        [shard_dir, model_file] => (shard_dir, model_file, DEFAULT_EPOCHS),
-        [shard_dir, model_file, epochs] => (
+    let (shard_dir, model_file, epochs, init_model) = match arguments.as_slice() {
+        [shard_dir, model_file] => (shard_dir, model_file, DEFAULT_EPOCHS, None),
+        [shard_dir, model_file, epochs] => (shard_dir, model_file, parse_epochs(epochs)?, None),
+        [shard_dir, model_file, epochs, init_model] => (
             shard_dir,
             model_file,
-            epochs
-                .parse()
-                .context("epochs must be a positive integer")?,
+            parse_epochs(epochs)?,
+            Some(Path::new(init_model)),
         ),
-        _ => bail!("usage: azul-train <shard-dir> <model-file> [epochs]"),
+        _ => bail!("usage: azul-train <shard-dir> <model-file> [epochs [init-model]]"),
     };
     let (mut training, validation) = load_split(Path::new(shard_dir))?;
     eprintln!(
@@ -47,10 +48,13 @@ fn main() -> Result<()> {
     );
 
     let device = default_device().autodiff();
-    let mut trainer = Trainer::new(
-        AzulNet::new(ModelConfig::default(), &device),
-        TrainConfig::default(),
-    );
+    let mut network = AzulNet::new(ModelConfig::default(), &device);
+    if let Some(init_model) = init_model {
+        network = network
+            .try_load_file(init_model)
+            .with_context(|| format!("cannot load {}", init_model.display()))?;
+    }
+    let mut trainer = Trainer::new(network, TrainConfig::default());
     let mut shuffler = ChaCha8Rng::seed_from_u64(SHUFFLE_SEED);
     let mut best_validation = f32::INFINITY;
     for epoch in 1..=epochs {
@@ -73,6 +77,10 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn parse_epochs(epochs: &str) -> Result<usize> {
+    epochs.parse().context("epochs must be a positive integer")
 }
 
 /// Reads every shard; one shard in [`VALIDATION_EVERY`] goes to validation.
