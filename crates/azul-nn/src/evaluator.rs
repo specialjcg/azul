@@ -11,7 +11,7 @@ use crate::batch::position_tensors;
 use crate::{AzulNet, ModelConfig};
 
 /// Judges leaves with the network: win probability and move priors.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct NetworkEvaluator {
     network: AzulNet,
     device: Device,

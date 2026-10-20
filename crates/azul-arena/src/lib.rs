@@ -5,7 +5,7 @@ mod spec;
 use azul_engine::{Game, Outcome, PlayerId};
 use azul_mcts::Agent;
 
-pub use spec::{AgentSpec, InvalidAgentSpec, PlayoutSpec, PolicyKind};
+pub use spec::{AgentSpec, InvalidAgentSpec, PlayoutSpec, PolicyKind, PreparedAgent};
 
 /// Tally of a match, from the contender's point of view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

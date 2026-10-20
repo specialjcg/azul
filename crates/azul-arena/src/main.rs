@@ -14,17 +14,17 @@ fn main() -> Result<()> {
         bail!("usage: azul-arena <games> <contender> <opponent>");
     };
     let games: u64 = games.parse().context("games must be a positive integer")?;
-    let contender: AgentSpec = contender.parse()?;
-    let opponent: AgentSpec = opponent.parse()?;
+    let contender_agent = contender.parse::<AgentSpec>()?.prepare()?;
+    let opponent_agent = opponent.parse::<AgentSpec>()?.prepare()?;
 
     let started = Instant::now();
     let result = play_match(
-        |seed| contender.build(seed),
-        |seed| opponent.build(seed + OPPONENT_SEED_OFFSET),
+        |seed| contender_agent.build(seed),
+        |seed| opponent_agent.build(seed + OPPONENT_SEED_OFFSET),
         games,
     );
     println!(
-        "{contender:?} vs {opponent:?}: {} wins, {} losses, {} draws, score {:.1} % ({:.1?})",
+        "{contender} vs {opponent}: {} wins, {} losses, {} draws, score {:.1} % ({:.1?})",
         result.contender_wins,
         result.opponent_wins,
         result.draws,

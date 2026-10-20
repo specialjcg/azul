@@ -370,6 +370,7 @@ dependencies = [
  "anyhow",
  "azul-engine",
  "azul-mcts",
+ "azul-nn",
  "thiserror 2.0.21",
 ]
 

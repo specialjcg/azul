@@ -14,11 +14,14 @@ fn mcts_wins_almost_every_game_against_random() {
             policy: PolicyKind::Uniform,
             horizon: Horizon::GameEnd,
         },
-    };
+    }
+    .prepare()
+    .expect("no model to load");
+    let random = AgentSpec::Random.prepare().expect("no model to load");
 
     let result = play_match(
         |seed| searcher.build(seed),
-        |seed| AgentSpec::Random.build(seed),
+        |seed| random.build(seed),
         GAMES,
     );
 

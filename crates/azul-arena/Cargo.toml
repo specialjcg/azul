@@ -10,7 +10,11 @@ license.workspace = true
 anyhow.workspace = true
 azul-engine.workspace = true
 azul-mcts.workspace = true
+azul-nn.workspace = true
 thiserror.workspace = true
+
+[features]
+cuda = ["azul-nn/cuda"]
 
 [lints]
 workspace = true
