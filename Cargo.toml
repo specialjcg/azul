@@ -8,6 +8,8 @@ rust-version = "1.95"
 license = "MIT"
 
 [workspace.dependencies]
+azul-engine = { path = "crates/azul-engine" }
+azul-mcts = { path = "crates/azul-mcts" }
 rand_chacha = "0.10"
 thiserror = "2"
 proptest = "1"
@@ -28,3 +30,7 @@ many_single_char_names = "warn"
 [profile.release]
 lto = true
 codegen-units = 1
+
+# Tree search tests play hundreds of full games; unoptimized builds are ~10x slower.
+[profile.dev]
+opt-level = 1

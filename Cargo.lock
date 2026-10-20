@@ -18,6 +18,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azul-mcts"
+version = "0.1.0"
+dependencies = [
+ "azul-engine",
+ "rand_chacha",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
