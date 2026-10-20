@@ -57,6 +57,12 @@ impl Supply {
         self.rng = ChaCha8Rng::seed_from_u64(seed);
     }
 
+    /// Replaces bag and lid contents; the generator is kept.
+    pub(crate) fn replace(&mut self, bag: TileCounts, lid: TileCounts) {
+        self.bag = bag;
+        self.lid = lid;
+    }
+
     /// Moves `tiles` into the lid.
     pub(crate) fn discard(&mut self, tiles: &mut TileCounts) {
         self.lid.absorb(tiles);

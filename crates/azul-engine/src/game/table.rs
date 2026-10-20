@@ -30,6 +30,18 @@ impl Table {
         self.has_first_player_token = true;
     }
 
+    /// Puts `factories` out, the center empty but for the token.
+    pub(crate) fn deal(&mut self, factories: [TileCounts; FACTORY_COUNT]) {
+        self.factories = factories;
+        self.center = TileCounts::default();
+        self.has_first_player_token = true;
+    }
+
+    /// Whether no tile was taken yet this round.
+    pub(crate) fn is_fresh(&self) -> bool {
+        self.has_first_player_token && self.center.is_empty()
+    }
+
     /// Whether the first player token is still in the center.
     pub(crate) const fn has_first_player_token(&self) -> bool {
         self.has_first_player_token

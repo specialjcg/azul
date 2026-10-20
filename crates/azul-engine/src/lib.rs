@@ -12,7 +12,7 @@ mod score;
 mod tiles;
 
 pub use color::Color;
-pub use game::{Game, IllegalMove, Outcome, PlayerId};
+pub use game::{Deal, DealError, Game, IllegalMove, Outcome, PlayerId};
 pub use moves::{Destination, FACTORY_COUNT, FactoryId, Move, Source};
 pub use row::Row;
 pub use score::Score;

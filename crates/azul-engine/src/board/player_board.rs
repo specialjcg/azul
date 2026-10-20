@@ -78,6 +78,22 @@ impl PlayerBoard {
         self.score.gain(self.wall.end_bonus());
     }
 
+    /// Tiles of `color` on the pattern lines and the wall (the floor is
+    /// empty between rounds).
+    pub(crate) fn color_count(&self, color: Color) -> u8 {
+        let in_lines: u8 = Row::ALL
+            .into_iter()
+            .filter_map(|row| self.pattern_lines.content(row))
+            .filter(|&(line_color, _)| line_color == color)
+            .map(|(_, count)| count)
+            .sum();
+        let on_wall = Row::ALL
+            .into_iter()
+            .filter(|&row| self.wall.has_color(row, color))
+            .count();
+        in_lines + u8::try_from(on_wall).expect("a wall has five rows")
+    }
+
     /// Tiles physically on this board (pattern lines, wall, floor).
     #[cfg(test)]
     pub(crate) fn tile_count(&self) -> u32 {

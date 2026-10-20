@@ -1,7 +1,10 @@
 //! A full two-player game: drafting turns, end of round, end of game.
 
+mod deal;
 mod supply;
 mod table;
+
+pub use deal::{Deal, DealError};
 
 use std::cmp::Ordering;
 
