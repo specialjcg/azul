@@ -36,6 +36,8 @@ impl PlayerId {
     }
 }
 
+const PLAYER_COUNT: usize = 2;
+
 /// Final result of a game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Outcome {
@@ -62,10 +64,12 @@ pub enum IllegalMove {
 /// Complete game state. Cloning it is cheap enough for tree search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Game {
-    boards: [PlayerBoard; 2],
+    boards: [PlayerBoard; PLAYER_COUNT],
     table: Table,
     supply: Supply,
     current_player: PlayerId,
+    /// Last taker of the token. Kept across rounds on purpose: if nobody takes
+    /// from the center, the previous first player starts again.
     next_round_first_player: PlayerId,
     outcome: Option<Outcome>,
 }
@@ -78,7 +82,7 @@ impl Game {
         let mut table = Table::default();
         table.refill(&mut supply);
         Self {
-            boards: [PlayerBoard::default(); 2],
+            boards: [PlayerBoard::default(); PLAYER_COUNT],
             table,
             supply,
             current_player: PlayerId::First,
@@ -235,13 +239,18 @@ mod tests {
             + game.supply.tile_count()
     }
 
+    fn random_index(chooser: &mut ChaCha8Rng, length: usize) -> usize {
+        let length = u64::try_from(length.max(1)).expect("move list fits in u64");
+        usize::try_from(chooser.next_u64() % length).expect("index is below the move count")
+    }
+
     /// Plays uniformly random legal moves until the game ends.
     fn play_random_game(seed: u64, mut after_each_move: impl FnMut(&Game)) -> Game {
         let mut game = Game::new(seed);
         let mut chooser = ChaCha8Rng::seed_from_u64(seed);
         for _ in 0..MOVE_LIMIT {
             let moves = game.legal_moves();
-            let Some(&chosen) = moves.get(chooser.next_u64() as usize % moves.len().max(1)) else {
+            let Some(&chosen) = moves.get(random_index(&mut chooser, moves.len())) else {
                 break;
             };
             game.play(chosen).expect("legal moves are playable");
@@ -255,7 +264,10 @@ mod tests {
         let game = Game::new(5);
 
         assert_eq!(game.current_player(), PlayerId::First);
-        assert_eq!(game.tiles(first_factory()).total(), 4);
+        assert_eq!(
+            usize::from(game.tiles(first_factory()).total()),
+            table::TILES_PER_FACTORY
+        );
         assert!(game.tiles(Source::Center).is_empty());
         assert_eq!(game.outcome(), None);
     }
@@ -318,7 +330,14 @@ mod tests {
             destination: Destination::PatternLine(row),
         })
         .expect("empty line takes any color");
-        game.current_player = PlayerId::First;
+        let second_factory = Source::Factory(FactoryId::new(1).expect("factory 1 exists"));
+        let second_player_color = game.tiles(second_factory).colors().next();
+        game.play(Move {
+            source: second_factory,
+            color: second_player_color.expect("factory is full"),
+            destination: Destination::Floor,
+        })
+        .expect("floor takes any color");
         let other_color = game
             .tiles(Source::Center)
             .colors()

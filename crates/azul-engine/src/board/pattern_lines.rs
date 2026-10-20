@@ -35,7 +35,7 @@ impl PatternLines {
     }
 
     /// Adds `amount` tiles of `color` to `row` and returns the overflow.
-    pub fn fill(&mut self, row: Row, color: Color, amount: u8) -> u8 {
+    pub(crate) fn fill(&mut self, row: Row, color: Color, amount: u8) -> u8 {
         debug_assert!(self.accepts(row, color), "pattern line refuses {color:?}");
         let already_placed = self.content(row).map_or(0, |(_, count)| count);
         let placed = amount.min(row.capacity() - already_placed);
@@ -47,7 +47,7 @@ impl PatternLines {
     }
 
     /// Empties `row` if it is full and returns its color.
-    pub fn take_if_full(&mut self, row: Row) -> Option<Color> {
+    pub(crate) fn take_if_full(&mut self, row: Row) -> Option<Color> {
         let (color, count) = self.content(row)?;
         if count < row.capacity() {
             return None;
@@ -98,14 +98,20 @@ mod tests {
     }
 
     #[test]
-    fn take_if_full_empties_complete_line_only() {
+    fn take_if_full_empties_complete_line() {
         let mut lines = PatternLines::default();
         lines.fill(row(0), Color::White, 1);
-        lines.fill(row(3), Color::Blue, 2);
 
         assert_eq!(lines.take_if_full(row(0)), Some(Color::White));
-        assert_eq!(lines.take_if_full(row(3)), None);
         assert_eq!(lines.content(row(0)), None);
+    }
+
+    #[test]
+    fn take_if_full_leaves_incomplete_line_untouched() {
+        let mut lines = PatternLines::default();
+        lines.fill(row(3), Color::Blue, 2);
+
+        assert_eq!(lines.take_if_full(row(3)), None);
         assert_eq!(lines.content(row(3)), Some((Color::Blue, 2)));
     }
 }

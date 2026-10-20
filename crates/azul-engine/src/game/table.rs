@@ -1,7 +1,7 @@
 use super::supply::Supply;
 use crate::{Color, FACTORY_COUNT, FactoryId, Source, TileCounts};
 
-const TILES_PER_FACTORY: usize = 4;
+pub(crate) const TILES_PER_FACTORY: usize = 4;
 
 /// Tiles taken by one move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +106,10 @@ mod tests {
         let table = refilled_table();
 
         for factory_id in FactoryId::ALL {
-            assert_eq!(table.tiles(Source::Factory(factory_id)).total(), 4);
+            assert_eq!(
+                usize::from(table.tiles(Source::Factory(factory_id)).total()),
+                TILES_PER_FACTORY
+            );
         }
         assert!(table.tiles(Source::Center).is_empty());
         assert!(table.has_first_player_token);
@@ -127,7 +130,10 @@ mod tests {
         assert_eq!(taken.amount, expected);
         assert!(!taken.with_first_player_token);
         assert!(table.tiles(factory(0)).is_empty());
-        assert_eq!(table.tiles(Source::Center).total(), 4 - expected);
+        assert_eq!(
+            usize::from(table.tiles(Source::Center).total()),
+            TILES_PER_FACTORY - usize::from(expected)
+        );
     }
 
     #[test]

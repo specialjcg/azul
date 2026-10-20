@@ -3,7 +3,7 @@ use rand_chacha::rand_core::{Rng, SeedableRng};
 
 use crate::{Color, TileCounts};
 
-const TILES_PER_COLOR: u8 = 20;
+pub(crate) const TILES_PER_COLOR: u8 = 20;
 
 /// The bag tiles are drawn from, the lid discarded tiles wait in, and the
 /// seeded generator that makes every draw reproducible.
@@ -78,7 +78,7 @@ mod tests {
 
         for color in Color::ALL {
             let count = drawn.iter().filter(|&&tile| tile == color).count();
-            assert_eq!(count, 20, "{color:?}");
+            assert_eq!(count, usize::from(TILES_PER_COLOR), "{color:?}");
         }
     }
 

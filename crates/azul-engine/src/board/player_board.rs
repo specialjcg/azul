@@ -44,7 +44,7 @@ impl PlayerBoard {
 
     /// Puts tiles on `destination`; overflow falls to the floor.
     /// Returns the tiles that did not fit on the floor either (they go to the lid).
-    pub fn receive(&mut self, color: Color, amount: u8, destination: Destination) -> u8 {
+    pub(crate) fn receive(&mut self, color: Color, amount: u8, destination: Destination) -> u8 {
         let to_floor = match destination {
             Destination::PatternLine(row) => self.pattern_lines.fill(row, color, amount),
             Destination::Floor => amount,
@@ -53,13 +53,13 @@ impl PlayerBoard {
     }
 
     /// Puts the first player token on the floor.
-    pub fn take_first_player_token(&mut self) {
+    pub(crate) fn take_first_player_token(&mut self) {
         self.floor.add_first_player_token();
     }
 
     /// End-of-round tiling: moves full lines to the wall, scores them, applies
     /// the floor penalty. Returns the tiles discarded to the lid.
-    pub fn tile_wall(&mut self) -> TileCounts {
+    pub(crate) fn tile_wall(&mut self) -> TileCounts {
         let mut discarded = TileCounts::default();
         for row in Row::ALL {
             if let Some(color) = self.pattern_lines.take_if_full(row) {
@@ -74,7 +74,7 @@ impl PlayerBoard {
     }
 
     /// Adds the end-of-game wall bonus to the score.
-    pub fn apply_end_bonus(&mut self) {
+    pub(crate) fn apply_end_bonus(&mut self) {
         self.score.gain(self.wall.end_bonus());
     }
 
@@ -131,17 +131,39 @@ mod tests {
         assert_eq!(discarded, 2);
     }
 
-    #[test]
-    fn tiling_scores_full_lines_and_discards_their_extra_tiles() {
+    /// Board with a full Yellow line in row 2 and one Red tile in row 3.
+    fn board_ready_to_tile() -> PlayerBoard {
         let mut board = PlayerBoard::default();
         board.receive(Color::Yellow, 3, line(2));
         board.receive(Color::Red, 1, line(3));
+        board
+    }
+
+    #[test]
+    fn tiling_moves_full_line_to_wall_and_scores_it() {
+        let mut board = board_ready_to_tile();
+
+        board.tile_wall();
+
+        assert!(board.wall().has_color(row(2), Color::Yellow));
+        assert_eq!(board.score().value(), 1);
+    }
+
+    #[test]
+    fn tiling_discards_extra_tiles_of_full_line() {
+        let mut board = board_ready_to_tile();
 
         let discarded = board.tile_wall();
 
-        assert_eq!(board.score().value(), 1);
-        assert!(board.wall().has_color(row(2), Color::Yellow));
         assert_eq!(discarded.count(Color::Yellow), 2);
+    }
+
+    #[test]
+    fn tiling_keeps_incomplete_line() {
+        let mut board = board_ready_to_tile();
+
+        board.tile_wall();
+
         assert_eq!(board.pattern_lines().content(row(3)), Some((Color::Red, 1)));
     }
 

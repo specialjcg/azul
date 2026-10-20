@@ -24,7 +24,7 @@ impl Wall {
     }
 
     /// Places `color` in `row` and returns the adjacency points it scores.
-    pub fn place(&mut self, row: Row, color: Color) -> u16 {
+    pub(crate) fn place(&mut self, row: Row, color: Color) -> u16 {
         let column = Self::column_of(row, color);
         debug_assert!(
             !self.is_filled(row.index(), column),

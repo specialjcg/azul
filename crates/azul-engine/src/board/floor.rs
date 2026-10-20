@@ -12,14 +12,14 @@ pub struct Floor {
 
 impl Floor {
     /// Adds tiles and returns those beyond the seven slots (they go to the lid).
-    pub fn add_tiles(&mut self, color: Color, amount: u8) -> u8 {
+    pub(crate) fn add_tiles(&mut self, color: Color, amount: u8) -> u8 {
         let placed = amount.min(SLOTS.saturating_sub(self.occupied_slots()));
         self.tiles.add(color, placed);
         amount - placed
     }
 
     /// Takes the first player token, which always gets a slot.
-    pub fn add_first_player_token(&mut self) {
+    pub(crate) fn add_first_player_token(&mut self) {
         self.has_first_player_token = true;
     }
 
@@ -39,7 +39,7 @@ impl Floor {
     }
 
     /// Empties the floor and returns its tiles (the token is dropped).
-    pub fn clear(&mut self) -> TileCounts {
+    pub(crate) fn clear(&mut self) -> TileCounts {
         std::mem::take(self).tiles
     }
 
@@ -86,6 +86,15 @@ mod tests {
         let overflow = floor.add_tiles(Color::Blue, 9);
 
         assert_eq!(overflow, 3);
+    }
+
+    #[test]
+    fn penalty_is_capped_at_seven_slots() {
+        let mut floor = Floor::default();
+        floor.add_first_player_token();
+
+        floor.add_tiles(Color::Blue, 9);
+
         assert_eq!(floor.penalty(), 14);
     }
 
