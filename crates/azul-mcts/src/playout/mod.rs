@@ -2,12 +2,12 @@
 
 mod policy;
 
-use azul_engine::Game;
+use azul_engine::{Game, Move};
 
 pub use policy::{GreedyPolicy, PlayoutPolicy, UniformPolicy};
 
 use crate::heuristic::position_value;
-use crate::{Evaluator, Value};
+use crate::{Evaluation, Evaluator, Value};
 
 /// How far a playout goes before judging the position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,11 +59,15 @@ impl Playout<UniformPolicy> {
 }
 
 impl<P: PlayoutPolicy> Evaluator for Playout<P> {
-    fn evaluate(&mut self, game: Game) -> Value {
+    fn evaluate(&mut self, game: Game, _moves: &[Move]) -> Evaluation {
         let final_state = self.play_out(game);
-        final_state
+        let value = final_state
             .outcome()
-            .map_or_else(|| position_value(&final_state), Value::from_outcome)
+            .map_or_else(|| position_value(&final_state), Value::from_outcome);
+        Evaluation {
+            value,
+            priors: Vec::new(),
+        }
     }
 }
 
@@ -82,7 +86,7 @@ mod tests {
         }
         let expected = Value::from_outcome(game.outcome().expect("game is over"));
 
-        assert_eq!(finisher.evaluate(game), expected);
+        assert_eq!(finisher.evaluate(game, &[]).value, expected);
     }
 
     fn greedy(horizon: Horizon) -> Playout<GreedyPolicy> {
@@ -98,7 +102,7 @@ mod tests {
 
     #[test]
     fn zero_round_horizon_judges_the_position_as_is() {
-        let value = greedy(Horizon::Rounds(0)).evaluate(Game::new(7));
+        let value = greedy(Horizon::Rounds(0)).evaluate(Game::new(7), &[]).value;
 
         assert_eq!(value, position_value(&Game::new(7)));
     }
@@ -112,7 +116,7 @@ mod tests {
 
     #[test]
     fn random_playout_returns_a_game_result() {
-        let value = Playout::random(3).evaluate(Game::new(4));
+        let value = Playout::random(3).evaluate(Game::new(4), &[]).value;
 
         assert!([0.0, 0.5, 1.0].contains(&value.for_player(PlayerId::First)));
     }

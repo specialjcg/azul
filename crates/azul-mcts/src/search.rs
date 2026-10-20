@@ -74,7 +74,7 @@ impl<E: Evaluator> Mcts<E> {
     /// Runs `config.iterations` simulations from `game`.
     pub fn search(&mut self, game: &Game) -> SearchReport {
         let mut tree = Tree::new(game.legal_moves());
-        if tree.node(Tree::ROOT).untried_moves.is_empty() {
+        if tree.node(Tree::ROOT).edges.is_empty() {
             return SearchReport::default();
         }
         for _ in 0..self.config.iterations {
@@ -88,8 +88,14 @@ impl<E: Evaluator> Mcts<E> {
         let mut game = root_game.clone();
         game.reseed(self.rng.next_u64());
         let leaf = self.descend(tree, &mut game);
-        let value = self.evaluator.evaluate(game);
-        backpropagate(tree, leaf, value);
+        let leaf_moves: Vec<Move> = tree
+            .node(leaf)
+            .edges
+            .iter()
+            .map(|edge| edge.candidate)
+            .collect();
+        let evaluation = self.evaluator.evaluate(game, &leaf_moves);
+        backpropagate(tree, leaf, evaluation.value);
     }
 
     /// Selection by UCT, then expansion of one untried move.
@@ -97,8 +103,14 @@ impl<E: Evaluator> Mcts<E> {
         let round = game.round();
         let mut node = Tree::ROOT;
         loop {
-            if let Some(candidate) = tree.node_mut(node).untried_moves.pop() {
-                return expand(tree, node, game, candidate, round);
+            // Unplayed moves are tried last to first.
+            let unplayed = tree
+                .node(node)
+                .edges
+                .iter()
+                .rposition(|edge| edge.child.is_none());
+            if let Some(edge_index) = unplayed {
+                return expand(tree, node, edge_index, game, round);
             }
             let Some(child) = self.select_child(tree, node) else {
                 return node;
@@ -122,25 +134,34 @@ impl<E: Evaluator> Mcts<E> {
             child_node.total_value / visits
                 + self.config.exploration * (log_parent_visits / visits).sqrt()
         };
+        // Tried order, as `max_by` keeps the last of equal scores.
         parent_node
-            .children
+            .edges
             .iter()
-            .copied()
+            .rev()
+            .filter_map(|edge| edge.child)
             .max_by(|left, right| upper_bound(*left).total_cmp(&upper_bound(*right)))
     }
 }
 
 /// Plays `candidate` and adds the resulting node. The tree stops at the end
 /// of the round: what follows depends on the draw, left to the evaluator.
-fn expand(tree: &mut Tree, parent: NodeId, game: &mut Game, candidate: Move, round: u8) -> NodeId {
+fn expand(
+    tree: &mut Tree,
+    parent: NodeId,
+    edge_index: usize,
+    game: &mut Game,
+    round: u8,
+) -> NodeId {
     let mover = game.current_player();
-    game.play(candidate).expect("untried moves are legal");
+    let candidate = tree.node(parent).edges[edge_index].candidate;
+    game.play(candidate).expect("edge moves are legal");
     let next_moves = if game.round() == round {
         game.legal_moves()
     } else {
         Vec::new()
     };
-    tree.add_child(parent, (candidate, mover), next_moves)
+    tree.add_child(parent, edge_index, mover, next_moves)
 }
 
 fn backpropagate(tree: &mut Tree, leaf: NodeId, value: Value) {
@@ -157,10 +178,13 @@ fn backpropagate(tree: &mut Tree, leaf: NodeId, value: Value) {
 
 fn report(tree: &Tree) -> SearchReport {
     let root = tree.node(Tree::ROOT);
+    // Last to first: the order in which the moves were first tried.
     let moves = root
-        .children
+        .edges
         .iter()
-        .map(|&child| {
+        .rev()
+        .filter_map(|edge| edge.child)
+        .map(|child| {
             let node = tree.node(child);
             let (candidate, _) = node.arrival.expect("children have an arrival move");
             MoveStats {

@@ -15,7 +15,7 @@ mod tree;
 mod value;
 
 pub use agent::{Agent, MctsAgent, RandomAgent};
-pub use evaluator::Evaluator;
+pub use evaluator::{Evaluation, Evaluator};
 pub use playout::{GreedyPolicy, Horizon, Playout, PlayoutPolicy, UniformPolicy};
 pub use search::{Mcts, MoveStats, SearchConfig, SearchReport};
 pub use value::Value;
