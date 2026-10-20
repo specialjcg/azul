@@ -1,11 +1,11 @@
-//! `azul-selfplay <games> <iterations> <output-dir> [first-seed [model-file]]`
+//! `azul-selfplay <games> <iterations> <output-dir> [first-seed [model-file [half]]]`
 //!
 //! Plays games and writes shards of samples to `<output-dir>`. Game `n` uses
 //! seed `first-seed + n`, so runs with distinct seed ranges can be merged.
 //!
 //! Without a model, every core searches with playouts. With one, the network
 //! guides the search: many games run at once and their leaves are evaluated
-//! together on the default device.
+//! together on the default device, in half precision with `half`.
 
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -32,6 +32,8 @@ struct Arguments {
     output: PathBuf,
     first_seed: u64,
     model: Option<PathBuf>,
+    /// Network inference in half precision.
+    half_precision: bool,
 }
 
 fn main() -> Result<()> {
@@ -63,7 +65,10 @@ fn run_playout_workers(arguments: &Arguments) -> Result<()> {
 
 /// Network-guided search, every running game sharing each network call.
 fn run_network(arguments: &Arguments, model: &Path) -> Result<()> {
-    let evaluator = NetworkEvaluator::load(model, ModelConfig::default(), default_device())?;
+    let mut evaluator = NetworkEvaluator::load(model, ModelConfig::default(), default_device())?;
+    if arguments.half_precision {
+        evaluator = evaluator.half_precision();
+    }
     let config = ConcurrentConfig {
         search: SearchConfig::puct(arguments.config.iterations),
         sampled_moves: arguments.config.sampled_moves,
@@ -120,23 +125,22 @@ impl PendingShard {
     }
 }
 
+const USAGE: &str =
+    "usage: azul-selfplay <games> <iterations> <output-dir> [first-seed [model-file [half]]]";
+
 fn parse_arguments() -> Result<Arguments> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let (games, iterations, output, first_seed, model) = match arguments.as_slice() {
-        [games, iterations, output] => (games, iterations, output, "0", None),
-        [games, iterations, output, first_seed] => {
-            (games, iterations, output, first_seed.as_str(), None)
+    let [games, iterations, output, optional @ ..] = arguments.as_slice() else {
+        bail!(USAGE);
+    };
+    let (first_seed, model, half_precision) = match optional {
+        [] => ("0", None, false),
+        [first_seed] => (first_seed.as_str(), None, false),
+        [first_seed, model] => (first_seed.as_str(), Some(PathBuf::from(model)), false),
+        [first_seed, model, half] if half == "half" => {
+            (first_seed.as_str(), Some(PathBuf::from(model)), true)
         }
-        [games, iterations, output, first_seed, model] => (
-            games,
-            iterations,
-            output,
-            first_seed.as_str(),
-            Some(PathBuf::from(model)),
-        ),
-        _ => bail!(
-            "usage: azul-selfplay <games> <iterations> <output-dir> [first-seed [model-file]]"
-        ),
+        _ => bail!(USAGE),
     };
     Ok(Arguments {
         games: games.parse().context("games must be a positive integer")?,
@@ -151,6 +155,7 @@ fn parse_arguments() -> Result<Arguments> {
             .parse()
             .context("first-seed must be an integer")?,
         model,
+        half_precision,
     })
 }
 
