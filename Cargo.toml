@@ -11,6 +11,7 @@ license = "MIT"
 azul-engine = { path = "crates/azul-engine" }
 azul-mcts = { path = "crates/azul-mcts" }
 rand_chacha = "0.10"
+anyhow = "1"
 thiserror = "2"
 proptest = "1"
 

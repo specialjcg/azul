@@ -1,0 +1,16 @@
+[package]
+name = "azul-arena"
+version = "0.1.0"
+description = "Pit Azul agents against each other over many games"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+azul-engine.workspace = true
+azul-mcts.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
