@@ -10,7 +10,9 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use azul_encoding::{Sample, read_samples};
-use azul_nn::{AzulNet, Batch, Losses, ModelConfig, TrainConfig, Trainer, evaluate};
+use azul_nn::{
+    AzulNet, Batch, Losses, ModelConfig, TrainConfig, Trainer, default_device, evaluate,
+};
 use burn::module::Module;
 use burn::prelude::Device;
 use rand_chacha::ChaCha8Rng;
@@ -43,7 +45,7 @@ fn main() -> Result<()> {
         validation.len()
     );
 
-    let device = training_device();
+    let device = default_device().autodiff();
     let mut trainer = Trainer::new(
         AzulNet::new(ModelConfig::default(), &device),
         TrainConfig::default(),
@@ -65,16 +67,6 @@ fn main() -> Result<()> {
             .context("cannot save model")?;
     }
     Ok(())
-}
-
-#[cfg(feature = "cuda")]
-fn training_device() -> Device {
-    Device::cuda(0).autodiff()
-}
-
-#[cfg(not(feature = "cuda"))]
-fn training_device() -> Device {
-    Device::flex().autodiff()
 }
 
 /// Reads every shard; one shard in [`VALIDATION_EVERY`] goes to validation.
