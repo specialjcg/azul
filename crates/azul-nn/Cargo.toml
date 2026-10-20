@@ -1,0 +1,22 @@
+[package]
+name = "azul-nn"
+version = "0.1.0"
+description = "Transformer policy and value network for Azul"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+azul-encoding.workspace = true
+azul-engine.workspace = true
+burn.workspace = true
+
+[features]
+default = ["cpu"]
+cpu = ["burn/cpu"]
+cuda = ["burn/cuda"]
+
+[lints]
+workspace = true
+

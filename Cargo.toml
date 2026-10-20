@@ -11,6 +11,8 @@ license = "MIT"
 azul-engine = { path = "crates/azul-engine" }
 azul-mcts = { path = "crates/azul-mcts" }
 azul-encoding = { path = "crates/azul-encoding" }
+azul-nn = { path = "crates/azul-nn" }
+burn = { version = "0.22", default-features = false, features = ["std", "autodiff", "optim"] }
 rand_chacha = "0.10"
 anyhow = "1"
 thiserror = "2"
