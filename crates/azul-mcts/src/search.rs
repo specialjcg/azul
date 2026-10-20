@@ -1,12 +1,9 @@
 use azul_engine::{Game, Move};
 use rand_chacha::ChaCha8Rng;
-use rand_chacha::rand_core::{Rng, SeedableRng};
+use rand_chacha::rand_core::SeedableRng;
 
-use crate::tree::{Edge, NodeId, Tree};
-use crate::{Evaluator, Value};
-
-/// Value assumed for a move never played, between a loss and a win.
-const UNVISITED_VALUE: f64 = 0.5;
+use crate::Evaluator;
+use crate::session::SearchSession;
 
 /// How the search picks the move to follow at each node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -89,159 +86,15 @@ impl<E: Evaluator> Mcts<E> {
 
     /// Runs `config.iterations` simulations from `game`.
     pub fn search(&mut self, game: &Game) -> SearchReport {
-        let root_moves = game.legal_moves();
-        if root_moves.is_empty() {
-            return SearchReport::default();
+        let mut session = SearchSession::new(self.config, game.clone(), self.rng.clone());
+        while let Some(request) = session.request() {
+            let evaluation = self.evaluator.evaluate(request.game, &request.moves);
+            session.resolve(&evaluation);
         }
-        let mut tree = Tree::new(root_moves.clone());
-        if self.config.selection == Selection::Puct {
-            let root_evaluation = self.evaluator.evaluate(game.clone(), &root_moves);
-            tree.set_priors(Tree::ROOT, &root_evaluation.priors);
-        }
-        for _ in 0..self.config.iterations {
-            self.simulate(&mut tree, game);
-        }
-        report(&tree)
+        let report = session.report();
+        self.rng = session.into_rng();
+        report
     }
-
-    /// One iteration: determinize, walk down the tree, evaluate, back up.
-    fn simulate(&mut self, tree: &mut Tree, root_game: &Game) {
-        let mut game = root_game.clone();
-        game.reseed(self.rng.next_u64());
-        let leaf = self.descend(tree, &mut game);
-        let leaf_moves: Vec<Move> = tree
-            .node(leaf)
-            .edges
-            .iter()
-            .map(|edge| edge.candidate)
-            .collect();
-        let evaluation = self.evaluator.evaluate(game, &leaf_moves);
-        tree.set_priors(leaf, &evaluation.priors);
-        backpropagate(tree, leaf, evaluation.value);
-    }
-
-    /// Follows the selection rule down to an unplayed edge, which is expanded,
-    /// or to a node without moves (end of round or game).
-    fn descend(&self, tree: &mut Tree, game: &mut Game) -> NodeId {
-        let round = game.round();
-        let mut node = Tree::ROOT;
-        loop {
-            let Some(edge_index) = self.next_edge(tree, node) else {
-                return node;
-            };
-            let edge = tree.node(node).edges[edge_index];
-            let Some(child) = edge.child else {
-                return expand(tree, node, edge_index, game, round);
-            };
-            game.play(edge.candidate)
-                .expect("tree moves stay legal within a round");
-            node = child;
-        }
-    }
-
-    fn next_edge(&self, tree: &Tree, node: NodeId) -> Option<usize> {
-        match self.config.selection {
-            Selection::Uct => self.uct_edge(tree, node),
-            Selection::Puct => self.puct_edge(tree, node),
-        }
-    }
-
-    /// Last unplayed edge if any, else the best upper confidence bound.
-    fn uct_edge(&self, tree: &Tree, node: NodeId) -> Option<usize> {
-        let parent = tree.node(node);
-        if let Some(unplayed) = parent.edges.iter().rposition(|edge| edge.child.is_none()) {
-            return Some(unplayed);
-        }
-        let log_parent_visits = f64::from(parent.visits.max(1)).ln();
-        let upper_bound = |child: NodeId| {
-            let child_node = tree.node(child);
-            let visits = f64::from(child_node.visits.max(1));
-            child_node.total_value / visits
-                + self.config.exploration * (log_parent_visits / visits).sqrt()
-        };
-        // Tried order, as `max_by` keeps the last of equal scores.
-        parent
-            .edges
-            .iter()
-            .enumerate()
-            .rev()
-            .filter_map(|(index, edge)| edge.child.map(|child| (index, upper_bound(child))))
-            .max_by(|left, right| left.1.total_cmp(&right.1))
-            .map(|(index, _)| index)
-    }
-
-    /// Edge maximizing mean value plus prior-weighted exploration.
-    fn puct_edge(&self, tree: &Tree, node: NodeId) -> Option<usize> {
-        let parent = tree.node(node);
-        let exploration_scale = self.config.exploration * f64::from(parent.visits).sqrt();
-        let score = |edge: &Edge| {
-            let (mean_value, visits) = edge.child.map_or((UNVISITED_VALUE, 0.0), |child| {
-                let child_node = tree.node(child);
-                let visits = f64::from(child_node.visits);
-                (child_node.total_value / visits.max(1.0), visits)
-            });
-            mean_value + exploration_scale * f64::from(edge.prior) / (1.0 + visits)
-        };
-        parent
-            .edges
-            .iter()
-            .enumerate()
-            .max_by(|left, right| score(left.1).total_cmp(&score(right.1)))
-            .map(|(index, _)| index)
-    }
-}
-
-/// Plays `candidate` and adds the resulting node. The tree stops at the end
-/// of the round: what follows depends on the draw, left to the evaluator.
-fn expand(
-    tree: &mut Tree,
-    parent: NodeId,
-    edge_index: usize,
-    game: &mut Game,
-    round: u8,
-) -> NodeId {
-    let mover = game.current_player();
-    let candidate = tree.node(parent).edges[edge_index].candidate;
-    game.play(candidate).expect("edge moves are legal");
-    let next_moves = if game.round() == round {
-        game.legal_moves()
-    } else {
-        Vec::new()
-    };
-    tree.add_child(parent, edge_index, mover, next_moves)
-}
-
-fn backpropagate(tree: &mut Tree, leaf: NodeId, value: Value) {
-    let mut current = Some(leaf);
-    while let Some(id) = current {
-        let node = tree.node_mut(id);
-        node.visits += 1;
-        if let Some((_, mover)) = node.arrival {
-            node.total_value += value.for_player(mover);
-        }
-        current = node.parent;
-    }
-}
-
-fn report(tree: &Tree) -> SearchReport {
-    let root = tree.node(Tree::ROOT);
-    // Last to first: the order in which the moves were first tried.
-    let moves = root
-        .edges
-        .iter()
-        .rev()
-        .filter_map(|edge| edge.child)
-        .map(|child| {
-            let node = tree.node(child);
-            let (candidate, _) = node.arrival.expect("children have an arrival move");
-            MoveStats {
-                candidate,
-                visits: node.visits,
-                mean_value: node.total_value / f64::from(node.visits.max(1)),
-            }
-        })
-        .collect();
-    SearchReport { moves }
 }
 
 #[cfg(test)]

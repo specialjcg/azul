@@ -11,6 +11,7 @@ pub mod heuristic;
 mod playout;
 mod random;
 mod search;
+mod session;
 mod tree;
 mod value;
 
@@ -18,4 +19,5 @@ pub use agent::{Agent, MctsAgent, RandomAgent};
 pub use evaluator::{Evaluation, Evaluator};
 pub use playout::{GreedyPolicy, Horizon, Playout, PlayoutPolicy, UniformPolicy};
 pub use search::{Mcts, MoveStats, SearchConfig, SearchReport, Selection};
+pub use session::{LeafRequest, SearchSession};
 pub use value::Value;
