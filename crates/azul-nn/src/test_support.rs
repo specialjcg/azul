@@ -7,7 +7,7 @@ use burn::prelude::Device;
 use crate::ModelConfig;
 
 pub(crate) fn device() -> Device {
-    Device::cpu()
+    Device::flex()
 }
 
 pub(crate) const SMALL: ModelConfig = ModelConfig {

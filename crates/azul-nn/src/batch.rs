@@ -70,7 +70,7 @@ mod tests {
         let values: Vec<f32> = Batch::new(&[sample], &device())
             .value
             .into_data()
-            .to_vec()
+            .try_to_vec()
             .expect("tensor holds f32");
 
         assert_eq!(values, vec![1.0]);

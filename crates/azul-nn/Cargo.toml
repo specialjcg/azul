@@ -13,8 +13,9 @@ azul-engine.workspace = true
 burn.workspace = true
 
 [features]
-default = ["cpu"]
+default = ["flex"]
 cpu = ["burn/cpu"]
+flex = ["burn/flex"]
 cuda = ["burn/cuda"]
 
 [lints]

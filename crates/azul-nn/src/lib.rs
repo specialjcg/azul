@@ -4,6 +4,8 @@ mod batch;
 mod model;
 #[cfg(test)]
 mod test_support;
+mod train;
 
 pub use batch::Batch;
 pub use model::{AzulNet, ModelConfig, Prediction};
+pub use train::{Losses, TrainConfig, Trainer, evaluate};

@@ -115,7 +115,7 @@ mod tests {
     }
 
     fn floats(tensor: Tensor<2>) -> Vec<f32> {
-        tensor.into_data().to_vec().expect("tensor holds f32")
+        tensor.into_data().try_to_vec().expect("tensor holds f32")
     }
 
     #[test]
