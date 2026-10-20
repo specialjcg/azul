@@ -168,23 +168,28 @@ const fn seat_of(player: PlayerId) -> u8 {
 }
 
 impl Replay {
-    /// One sample per move: the played move as policy, the result as value.
+    /// One sample per move, the result as value. The played move is the
+    /// policy target when `teaches_policy(mover)`; otherwise the policy is
+    /// all zero and the sample teaches the value only.
     ///
     /// # Panics
     ///
     /// If the replayed game is not over, which [`replay`] rules out.
     #[must_use]
-    pub fn samples(&self) -> Vec<Sample> {
+    pub fn samples(&self, teaches_policy: impl Fn(PlayerId) -> bool) -> Vec<Sample> {
         let outcome = self.end.outcome().expect("replays end with the game");
         self.moves
             .iter()
             .map(|replayed| {
+                let mover = replayed.position.current_player();
                 let mut policy = [0.0; MOVE_SLOTS];
-                policy[slot_of(replayed.played)] = 1.0;
+                if teaches_policy(mover) {
+                    policy[slot_of(replayed.played)] = 1.0;
+                }
                 Sample {
                     position: encode(&replayed.position),
                     policy,
-                    value: result_for(outcome, replayed.position.current_player()),
+                    value: result_for(outcome, mover),
                 }
             })
             .collect()
@@ -260,7 +265,7 @@ mod tests {
     fn samples_hold_the_played_move_and_the_result() {
         let replayed = replay(&fixture()).expect("record replays");
 
-        let samples = replayed.samples();
+        let samples = replayed.samples(|_| true);
 
         assert_eq!(samples.len(), 52);
         let first = &samples[0];
@@ -269,5 +274,16 @@ mod tests {
         // The first player lost 48 to 64.
         assert_eq!(first.value, 0.0);
         assert_eq!(samples[1].value, 1.0);
+    }
+
+    #[test]
+    fn moves_of_excluded_players_teach_only_the_value() {
+        let replayed = replay(&fixture()).expect("record replays");
+
+        let samples = replayed.samples(|mover| mover == PlayerId::Second);
+
+        assert_eq!(samples[0].policy.iter().sum::<f32>(), 0.0);
+        assert_eq!(samples[0].value, 0.0);
+        assert_eq!(samples[1].policy.iter().sum::<f32>(), 1.0);
     }
 }

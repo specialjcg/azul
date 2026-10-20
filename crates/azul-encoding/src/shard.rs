@@ -27,7 +27,8 @@ const DIMENSIONS: [u32; 4] = [
 pub struct Sample {
     /// Position seen by the player to move.
     pub position: Position,
-    /// Search visit share of every move slot; sums to 1.
+    /// Target share of every move slot: sums to 1, or is all zero for a
+    /// sample that teaches the value only.
     pub policy: [f32; MOVE_SLOTS],
     /// Final result for the player to move: 1 win, 0.5 draw, 0 loss.
     pub value: f32,

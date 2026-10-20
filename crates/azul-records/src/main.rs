@@ -1,9 +1,10 @@
-//! `azul-records <records-dir> <output-dir>`
+//! `azul-records <records-dir> <output-dir> [network|all]`
 //!
 //! Replays every Faïence record under `<records-dir>` (`.jsonl` files, any
-//! depth) and writes the moves as samples: `human.bin` for the human seat,
-//! `network.bin` for the network opponent. Records that do not replay are
-//! counted by reason and skipped.
+//! depth) and writes every position as a sample, in shards of whole games.
+//! Policy targets come from the network's moves only (default; human moves
+//! then teach the value only) or from every move (`all`). Records that do not
+//! replay are counted by reason and skipped.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -12,38 +13,55 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use azul_encoding::{Sample, write_samples};
+use azul_engine::PlayerId;
 use azul_records::{FaienceGame, ReplayError, parse_line, replay};
 
-/// Samples of one seat kind.
-#[derive(Default)]
+const GAMES_PER_SHARD: usize = 100;
+
+/// Whose moves are policy targets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PolicySource {
+    Network,
+    Everyone,
+}
+
+/// Replayed games, as samples, and the reasons of rejected records.
 struct Collected {
-    human: Vec<Sample>,
-    network: Vec<Sample>,
-    replayed: usize,
+    policy_source: PolicySource,
+    games: Vec<Vec<Sample>>,
     rejected: BTreeMap<String, usize>,
 }
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [records, output] = arguments.as_slice() else {
-        bail!("usage: azul-records <records-dir> <output-dir>");
+    let (records, output, policy_source) = match arguments.as_slice() {
+        [records, output] => (records, output, PolicySource::Network),
+        [records, output, source] if source == "network" => {
+            (records, output, PolicySource::Network)
+        }
+        [records, output, source] if source == "all" => (records, output, PolicySource::Everyone),
+        _ => bail!("usage: azul-records <records-dir> <output-dir> [network|all]"),
     };
     let mut files = Vec::new();
     find_records(Path::new(records), &mut files)?;
     files.sort();
-    let mut collected = Collected::default();
+    let mut collected = Collected {
+        policy_source,
+        games: Vec::new(),
+        rejected: BTreeMap::new(),
+    };
     for file in &files {
         collect_file(file, &mut collected)?;
     }
     fs::create_dir_all(output).context("cannot create output directory")?;
-    save(&Path::new(output).join("human.bin"), &collected.human)?;
-    save(&Path::new(output).join("network.bin"), &collected.network)?;
-    eprintln!(
-        "{} games replayed: {} human and {} network samples",
-        collected.replayed,
-        collected.human.len(),
-        collected.network.len()
-    );
+    for (index, games) in collected.games.chunks(GAMES_PER_SHARD).enumerate() {
+        let samples: Vec<Sample> = games.iter().flatten().cloned().collect();
+        save(
+            &Path::new(output).join(format!("faience-{index:04}.bin")),
+            &samples,
+        )?;
+    }
+    eprintln!("{} games replayed", collected.games.len());
     for (reason, count) in &collected.rejected {
         eprintln!("rejected {count}: {reason}");
     }
@@ -81,20 +99,19 @@ fn collect_file(file: &Path, collected: &mut Collected) -> Result<()> {
 }
 
 fn collect_record(record: &FaienceGame, collected: &mut Collected) {
-    let replayed = match replay(record) {
-        Ok(replayed) => replayed,
-        Err(error) => {
-            *collected.rejected.entry(reason(&error)).or_default() += 1;
-            return;
+    match replay(record) {
+        Ok(replayed) => {
+            let human = if record.human_seat == 0 {
+                PlayerId::First
+            } else {
+                PlayerId::Second
+            };
+            let policy_source = collected.policy_source;
+            collected.games.push(
+                replayed.samples(|mover| policy_source == PolicySource::Everyone || mover != human),
+            );
         }
-    };
-    collected.replayed += 1;
-    for (recorded, sample) in record.moves.iter().zip(replayed.samples()) {
-        if recorded.player == record.human_seat {
-            collected.human.push(sample);
-        } else {
-            collected.network.push(sample);
-        }
+        Err(error) => *collected.rejected.entry(reason(&error)).or_default() += 1,
     }
 }
 
