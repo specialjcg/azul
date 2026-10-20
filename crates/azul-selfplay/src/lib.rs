@@ -1,9 +1,12 @@
 //! Self-play: the search plays both sides and every position becomes a
 //! training sample (search visit shares as policy, final result as value).
 
-use azul_encoding::{MOVE_SLOTS, Sample, encode, slot_of};
-use azul_engine::{Game, Move};
-use azul_mcts::{GreedyPolicy, Horizon, Mcts, Playout, SearchConfig, SearchReport, Value};
+use azul_encoding::{MOVE_SLOTS, Position, Sample, encode, slot_of};
+use azul_engine::{Game, Move, PlayerId};
+use azul_mcts::{
+    Evaluation, Evaluator, GreedyPolicy, Horizon, LeafRequest, Playout, SearchConfig, SearchReport,
+    SearchSession, Value,
+};
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 
@@ -20,42 +23,117 @@ pub struct SelfPlayConfig {
 /// Plays one game against itself and returns one sample per move.
 #[must_use]
 pub fn play_game(config: SelfPlayConfig, seed: u64) -> Vec<Sample> {
-    let mut search = searcher(config.iterations, seed);
-    let mut chooser = ChaCha8Rng::seed_from_u64(seed);
-    let mut game = Game::new(seed);
-    let mut visited = Vec::new();
-    for move_number in 0.. {
-        let report = search.search(&game);
-        let chosen = if move_number < config.sampled_moves {
-            sample_by_visits(&report, &mut chooser)
+    let policy = GreedyPolicy::new(seed, GreedyPolicy::DEFAULT_EXPLORATION_RATE);
+    let mut evaluator = Playout::new(policy, Horizon::Rounds(1));
+    let search = SearchConfig {
+        iterations: config.iterations,
+        ..SearchConfig::default()
+    };
+    let mut game = SelfPlayGame::new(search, config.sampled_moves, seed);
+    while let Some(request) = game.request() {
+        let evaluation = evaluator.evaluate(request.game, &request.moves);
+        game.resolve(&evaluation);
+    }
+    game.into_samples()
+}
+
+/// A position as recorded before its move: encoding, visit shares, mover.
+type Visited = (Position, [f32; MOVE_SLOTS], PlayerId);
+
+/// One self-play game driven leaf by leaf, so that the leaves of many games
+/// can be evaluated together.
+#[derive(Debug, Clone)]
+pub struct SelfPlayGame {
+    search: SearchConfig,
+    sampled_moves: u32,
+    game: Game,
+    chooser: ChaCha8Rng,
+    /// Search of the current position, `None` once the game is over.
+    session: Option<SearchSession>,
+    visited: Vec<Visited>,
+}
+
+impl SelfPlayGame {
+    /// Game of `seed`, searched with `search`; the first `sampled_moves`
+    /// moves are drawn in proportion to visits.
+    #[must_use]
+    pub fn new(search: SearchConfig, sampled_moves: u32, seed: u64) -> Self {
+        let game = Game::new(seed);
+        let session = SearchSession::new(search, game.clone(), ChaCha8Rng::seed_from_u64(seed));
+        Self {
+            search,
+            sampled_moves,
+            game,
+            chooser: ChaCha8Rng::seed_from_u64(seed),
+            session: Some(session),
+            visited: Vec::new(),
+        }
+    }
+
+    /// Next leaf to evaluate, playing every move whose search is complete;
+    /// `None` once the game is over.
+    pub fn request(&mut self) -> Option<LeafRequest> {
+        loop {
+            if let Some(request) = self.session.as_mut()?.request() {
+                return Some(request);
+            }
+            self.play_searched_move();
+        }
+    }
+
+    /// Answers the last request.
+    ///
+    /// # Panics
+    ///
+    /// If no request is pending.
+    pub fn resolve(&mut self, evaluation: &Evaluation) {
+        self.session
+            .as_mut()
+            .expect("a leaf was requested")
+            .resolve(evaluation);
+    }
+
+    /// One sample per move, valued with the final result.
+    ///
+    /// # Panics
+    ///
+    /// If the game is not over.
+    #[must_use]
+    pub fn into_samples(self) -> Vec<Sample> {
+        let outcome = self.game.outcome().expect("samples are taken at the end");
+        let result = Value::from_outcome(outcome);
+        self.visited
+            .into_iter()
+            .map(|(position, policy, mover)| Sample {
+                position,
+                policy,
+                value: result.for_player(mover) as f32,
+            })
+            .collect()
+    }
+
+    /// Plays the move chosen by the finished search and starts the next one.
+    fn play_searched_move(&mut self) {
+        let session = self.session.take().expect("a search is running");
+        let report = session.report();
+        let chosen = if (self.visited.len() as u64) < u64::from(self.sampled_moves) {
+            sample_by_visits(&report, &mut self.chooser)
         } else {
             report.best_move()
         };
         let Some(chosen) = chosen else {
-            break;
+            return;
         };
-        visited.push((encode(&game), visit_shares(&report), game.current_player()));
-        game.play(chosen).expect("search returns legal moves");
+        let mover = self.game.current_player();
+        self.visited
+            .push((encode(&self.game), visit_shares(&report), mover));
+        self.game.play(chosen).expect("search returns legal moves");
+        self.session = Some(SearchSession::new(
+            self.search,
+            self.game.clone(),
+            session.into_rng(),
+        ));
     }
-    let result = Value::from_outcome(game.outcome().expect("search stops only at the end"));
-    visited
-        .into_iter()
-        .map(|(position, policy, mover)| Sample {
-            position,
-            policy,
-            value: result.for_player(mover) as f32,
-        })
-        .collect()
-}
-
-/// The strongest measured setting: greedy playouts stopped after one round.
-fn searcher(iterations: u32, seed: u64) -> Mcts<Playout<GreedyPolicy>> {
-    let config = SearchConfig {
-        iterations,
-        ..SearchConfig::default()
-    };
-    let policy = GreedyPolicy::new(seed, GreedyPolicy::DEFAULT_EXPLORATION_RATE);
-    Mcts::new(config, Playout::new(policy, Horizon::Rounds(1)), seed)
 }
 
 /// Share of root visits per move slot.
