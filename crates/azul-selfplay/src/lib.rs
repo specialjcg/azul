@@ -1,5 +1,6 @@
 //! Self-play: the search plays both sides and every position becomes a
-//! training sample (search visit shares as policy, final result as value).
+//! training sample (search visit shares as policy, the final result mixed
+//! with the search's own estimate as value).
 
 use std::ops::Range;
 
@@ -92,7 +93,8 @@ pub fn play_concurrently(
 }
 
 /// A position as recorded before its move: encoding, visit shares, mover.
-type Visited = (Position, [f32; MOVE_SLOTS], PlayerId);
+/// Position, visit shares, mover, and the search's value for the mover.
+type Visited = (Position, [f32; MOVE_SLOTS], PlayerId, f32);
 
 /// One self-play game driven leaf by leaf, so that the leaves of many games
 /// can be evaluated together.
@@ -147,7 +149,7 @@ impl SelfPlayGame {
             .resolve(evaluation);
     }
 
-    /// One sample per move, valued with the final result.
+    /// One sample per move, valued with [`value_target`].
     ///
     /// # Panics
     ///
@@ -158,10 +160,10 @@ impl SelfPlayGame {
         let result = Value::from_outcome(outcome);
         self.visited
             .into_iter()
-            .map(|(position, policy, mover)| Sample {
+            .map(|(position, policy, mover, searched)| Sample {
                 position,
                 policy,
-                value: result.for_player(mover) as f32,
+                value: value_target(result.for_player(mover) as f32, searched),
             })
             .collect()
     }
@@ -179,8 +181,12 @@ impl SelfPlayGame {
             return;
         };
         let mover = self.game.current_player();
-        self.visited
-            .push((encode(&self.game), visit_shares(&report), mover));
+        self.visited.push((
+            encode(&self.game),
+            visit_shares(&report),
+            mover,
+            report.value() as f32,
+        ));
         self.game.play(chosen).expect("search returns legal moves");
         self.session = Some(SearchSession::new(
             self.search,
@@ -188,6 +194,14 @@ impl SelfPlayGame {
             session.into_rng(),
         ));
     }
+}
+
+/// Value target from the final `result` and the `searched` root value, both
+/// for the mover. The result alone is noisy: one lucky draw of tiles decides
+/// it, and the network learns which games were won rather than why.
+#[must_use]
+pub fn value_target(result: f32, searched: f32) -> f32 {
+    f32::midpoint(result, searched)
 }
 
 /// Share of root visits per move slot.
@@ -240,24 +254,34 @@ mod tests {
     }
 
     #[test]
-    fn values_are_game_results() {
-        for sample in play_game(CONFIG, 2) {
-            assert!(
-                [0.0, 0.5, 1.0].contains(&sample.value),
-                "value {}",
-                sample.value
-            );
-        }
+    fn value_target_is_halfway_between_result_and_search() {
+        assert!((value_target(1.0, 0.6) - 0.8).abs() < 1e-6);
+        assert!((value_target(0.0, 0.6) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn values_mix_the_search_into_the_result() {
+        let samples = play_game(CONFIG, 2);
+
+        assert!(
+            samples
+                .iter()
+                .all(|sample| (0.0..=1.0).contains(&sample.value))
+        );
+        assert!(
+            samples
+                .iter()
+                .any(|sample| ![0.0, 0.5, 1.0].contains(&sample.value))
+        );
     }
 
     #[test]
     fn both_sides_are_recorded_with_opposite_results() {
         let samples = play_game(CONFIG, 3);
 
-        let wins = samples.iter().filter(|sample| sample.value == 1.0).count();
-        let losses = samples.iter().filter(|sample| sample.value == 0.0).count();
-        let draws = samples.iter().filter(|sample| sample.value == 0.5).count();
-        assert!(draws == samples.len() || (wins > 0 && losses > 0));
+        let winning = samples.iter().filter(|sample| sample.value > 0.5).count();
+        let losing = samples.iter().filter(|sample| sample.value < 0.5).count();
+        assert!(winning > 0 && losing > 0);
     }
 
     const CONCURRENT: ConcurrentConfig = ConcurrentConfig {

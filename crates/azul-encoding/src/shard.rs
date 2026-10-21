@@ -30,7 +30,8 @@ pub struct Sample {
     /// Target share of every move slot: sums to 1, or is all zero for a
     /// sample that teaches the value only.
     pub policy: [f32; MOVE_SLOTS],
-    /// Final result for the player to move: 1 win, 0.5 draw, 0 loss.
+    /// Expected result for the player to move, from 0 (loss) to 1 (win):
+    /// the final result, or since gen4 its mean with the search's value.
     pub value: f32,
 }
 
