@@ -1,5 +1,4 @@
 /target
-.idea/
-!.run/
-elm-stuff/
-node_modules/
+/models
+/frontend/dist
+/frontend/elm-stuff

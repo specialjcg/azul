@@ -1,0 +1,41 @@
+//! `azul-server <model> [port] [static dir]`: plays against the network on
+//! `http://localhost:<port>` (8080 and `frontend/dist` by default).
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use azul_nn::{ModelConfig, NetworkEvaluator, default_device};
+use azul_server::{AppState, PuctSearcher, app};
+
+const DEFAULT_PORT: u16 = 8080;
+const DEFAULT_STATIC_DIR: &str = "frontend/dist";
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut arguments = std::env::args().skip(1);
+    let model = PathBuf::from(
+        arguments
+            .next()
+            .context("usage: azul-server <model> [port] [static dir]")?,
+    );
+    let port = arguments
+        .next()
+        .map(|port| port.parse::<u16>())
+        .transpose()
+        .context("port must be a number")?
+        .unwrap_or(DEFAULT_PORT);
+    let static_dir = PathBuf::from(
+        arguments
+            .next()
+            .unwrap_or_else(|| DEFAULT_STATIC_DIR.to_owned()),
+    );
+
+    let evaluator = NetworkEvaluator::load(&model, ModelConfig::default(), default_device())?;
+    let state = AppState::new(Box::new(PuctSearcher::new(evaluator)));
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .with_context(|| format!("cannot listen on port {port}"))?;
+    println!("Azul on http://localhost:{port}");
+    axum::serve(listener, app(state, &static_dir)).await?;
+    Ok(())
+}

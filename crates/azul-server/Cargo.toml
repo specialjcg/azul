@@ -1,0 +1,29 @@
+[package]
+name = "azul-server"
+version = "0.1.0"
+description = "HTTP API and static files for the Azul front"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+azul-engine.workspace = true
+azul-mcts.workspace = true
+azul-nn.workspace = true
+axum = "0.8"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+tower-http = { version = "0.6", features = ["fs"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[features]
+cuda = ["azul-nn/cuda"]
+
+[lints]
+workspace = true

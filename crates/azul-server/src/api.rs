@@ -1,0 +1,337 @@
+//! Routes of the JSON API.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use azul_engine::{Game, Move};
+use serde::{Deserialize, Serialize};
+
+use crate::search::Searcher;
+use crate::view::{AnalysisView, GameView, MoveView};
+
+/// Most simulations one request may ask for.
+pub const MAX_SIMULATIONS: u32 = 5_000;
+
+/// Shared by every request: the games in progress and the search.
+pub struct AppState {
+    games: Mutex<HashMap<u64, Game>>,
+    next_id: AtomicU64,
+    next_seed: AtomicU64,
+    searcher: Box<dyn Searcher>,
+}
+
+impl AppState {
+    /// No game yet; AI moves and analyses use `searcher`.
+    #[must_use]
+    pub fn new(searcher: Box<dyn Searcher>) -> Self {
+        Self {
+            games: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            next_seed: AtomicU64::new(1),
+            searcher,
+        }
+    }
+
+    fn game(&self, id: u64) -> Result<Game, ApiError> {
+        self.lock_games()
+            .get(&id)
+            .cloned()
+            .ok_or(ApiError::UnknownGame)
+    }
+
+    /// Plays `chosen` on the stored game, unless it changed meanwhile.
+    fn play(&self, id: u64, chosen: Move) -> Result<GameView, ApiError> {
+        let mut games = self.lock_games();
+        let game = games.get_mut(&id).ok_or(ApiError::UnknownGame)?;
+        game.play(chosen).map_err(|_| ApiError::IllegalMove)?;
+        Ok(GameView::new(id, game))
+    }
+
+    fn lock_games(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Game>> {
+        self.games.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Why a request failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ApiError {
+    /// No game has this identifier.
+    #[error("unknown game")]
+    UnknownGame,
+    /// The move is not legal in the current position.
+    #[error("illegal move")]
+    IllegalMove,
+    /// The game is over: there is nothing to search.
+    #[error("game over")]
+    GameOver,
+    /// Simulations outside `1..=MAX_SIMULATIONS`.
+    #[error("simulations must be between 1 and {MAX_SIMULATIONS}")]
+    BadSimulations,
+    /// The search thread failed.
+    #[error("search failed")]
+    SearchFailed,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = match self {
+            Self::UnknownGame => StatusCode::NOT_FOUND,
+            Self::IllegalMove | Self::GameOver => StatusCode::CONFLICT,
+            Self::BadSimulations => StatusCode::BAD_REQUEST,
+            Self::SearchFailed => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        (status, self.to_string()).into_response()
+    }
+}
+
+/// Body of `POST /api/games`.
+#[derive(Debug, Default, Deserialize)]
+pub struct NewGame {
+    /// Seed of the deal; a fresh one when absent.
+    pub seed: Option<u64>,
+}
+
+/// Body of the search routes.
+#[derive(Debug, Deserialize)]
+pub struct SearchRequest {
+    /// Simulations to run.
+    pub simulations: u32,
+}
+
+/// Answer of `POST /api/games/{id}/ai`.
+#[derive(Debug, Serialize)]
+pub struct AiTurn {
+    /// The move the AI played.
+    pub played: MoveView,
+    /// The search that chose it.
+    pub analysis: AnalysisView,
+    /// The game after the move.
+    pub game: GameView,
+}
+
+/// The `/api` routes over `state`.
+pub fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/api/games", post(create_game))
+        .route("/api/games/{id}", get(show_game))
+        .route("/api/games/{id}/moves", post(play_move))
+        .route("/api/games/{id}/analysis", post(analyse))
+        .route("/api/games/{id}/ai", post(ai_move))
+        .with_state(state)
+}
+
+async fn create_game(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<NewGame>>,
+) -> Json<GameView> {
+    let Json(request) = body.unwrap_or_default();
+    let seed = request
+        .seed
+        .unwrap_or_else(|| state.next_seed.fetch_add(1, Ordering::Relaxed) ^ clock_seed());
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    let game = Game::new(seed);
+    let view = GameView::new(id, &game);
+    state.lock_games().insert(id, game);
+    Json(view)
+}
+
+async fn show_game(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<u64>,
+) -> Result<Json<GameView>, ApiError> {
+    Ok(Json(GameView::new(id, &state.game(id)?)))
+}
+
+async fn play_move(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<u64>,
+    Json(chosen): Json<MoveView>,
+) -> Result<Json<GameView>, ApiError> {
+    let chosen = Move::try_from(chosen).map_err(|_| ApiError::IllegalMove)?;
+    Ok(Json(state.play(id, chosen)?))
+}
+
+async fn analyse(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<u64>,
+    Json(request): Json<SearchRequest>,
+) -> Result<Json<AnalysisView>, ApiError> {
+    let (_, analysis) = search(&state, id, request.simulations).await?;
+    Ok(Json(analysis))
+}
+
+async fn ai_move(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<u64>,
+    Json(request): Json<SearchRequest>,
+) -> Result<Json<AiTurn>, ApiError> {
+    let (best, analysis) = search(&state, id, request.simulations).await?;
+    let game = state.play(id, best)?;
+    Ok(Json(AiTurn {
+        played: best.into(),
+        analysis,
+        game,
+    }))
+}
+
+/// Searches game `id` off the async threads; returns the most visited move.
+async fn search(
+    state: &Arc<AppState>,
+    id: u64,
+    simulations: u32,
+) -> Result<(Move, AnalysisView), ApiError> {
+    if !(1..=MAX_SIMULATIONS).contains(&simulations) {
+        return Err(ApiError::BadSimulations);
+    }
+    let game = state.game(id)?;
+    if game.outcome().is_some() {
+        return Err(ApiError::GameOver);
+    }
+    let seed = state.next_seed.fetch_add(1, Ordering::Relaxed);
+    let searching = Arc::clone(state);
+    let report =
+        tokio::task::spawn_blocking(move || searching.searcher.search(&game, simulations, seed))
+            .await
+            .map_err(|_| ApiError::SearchFailed)?;
+    let best = report.best_move().ok_or(ApiError::GameOver)?;
+    Ok((best, AnalysisView::from(&report)))
+}
+
+fn clock_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::PuctSearcher;
+    use axum::body::Body;
+    use axum::http::Request;
+    use azul_mcts::Playout;
+    use http_body_util::BodyExt;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    fn app() -> Router {
+        router(Arc::new(AppState::new(Box::new(PuctSearcher::new(
+            Playout::random(0),
+        )))))
+    }
+
+    async fn call(app: &Router, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("valid request");
+        let response = app.clone().oneshot(request).await.expect("infallible");
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("readable body")
+            .to_bytes();
+        let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, json)
+    }
+
+    #[tokio::test]
+    async fn created_game_can_be_fetched() {
+        let app = app();
+        let (status, created) = call(&app, "POST", "/api/games", json!({"seed": 3})).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let uri = format!("/api/games/{}", created["id"]);
+        let (status, fetched) = call(&app, "GET", &uri, Value::Null).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fetched, created);
+    }
+
+    #[tokio::test]
+    async fn a_legal_move_passes_the_turn() {
+        let app = app();
+        let (_, created) = call(&app, "POST", "/api/games", json!({"seed": 4})).await;
+        let chosen = created["legalMoves"][0].clone();
+
+        let uri = format!("/api/games/{}/moves", created["id"]);
+        let (status, game) = call(&app, "POST", &uri, chosen).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(game["currentPlayer"], 1);
+    }
+
+    #[tokio::test]
+    async fn an_illegal_move_is_a_conflict() {
+        let app = app();
+        let (_, created) = call(&app, "POST", "/api/games", json!({"seed": 5})).await;
+        let uri = format!("/api/games/{}/moves", created["id"]);
+        let (_, _) = call(&app, "POST", &uri, created["legalMoves"][0].clone()).await;
+
+        let (status, _) = call(&app, "POST", &uri, created["legalMoves"][0].clone()).await;
+
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn the_ai_plays_its_most_visited_move() {
+        let app = app();
+        let (_, created) = call(&app, "POST", "/api/games", json!({"seed": 6})).await;
+
+        let uri = format!("/api/games/{}/ai", created["id"]);
+        let (status, turn) = call(&app, "POST", &uri, json!({"simulations": 20})).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(turn["played"], turn["analysis"]["moves"][0]["move"]);
+        assert_eq!(turn["game"]["currentPlayer"], 1);
+    }
+
+    #[tokio::test]
+    async fn analysis_leaves_the_game_unchanged() {
+        let app = app();
+        let (_, created) = call(&app, "POST", "/api/games", json!({"seed": 7})).await;
+        let id = &created["id"];
+
+        let uri = format!("/api/games/{id}/analysis");
+        let (status, analysis) = call(&app, "POST", &uri, json!({"simulations": 20})).await;
+        let (_, fetched) = call(&app, "GET", &format!("/api/games/{id}"), Value::Null).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            analysis["moves"]
+                .as_array()
+                .is_some_and(|moves| !moves.is_empty())
+        );
+        assert_eq!(fetched, created);
+    }
+
+    #[tokio::test]
+    async fn zero_simulations_are_refused() {
+        let app = app();
+        let (_, created) = call(&app, "POST", "/api/games", json!({})).await;
+
+        let uri = format!("/api/games/{}/ai", created["id"]);
+        let (status, _) = call(&app, "POST", &uri, json!({"simulations": 0})).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_game_is_not_found() {
+        let (status, _) = call(&app(), "GET", "/api/games/99", Value::Null).await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+}
