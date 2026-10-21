@@ -43,6 +43,12 @@ impl Floor {
         std::mem::take(self).tiles
     }
 
+    /// Tiles on the floor by color, token excluded.
+    #[must_use]
+    pub const fn tiles(&self) -> &TileCounts {
+        &self.tiles
+    }
+
     /// Tiles on the floor, token excluded.
     #[cfg(test)]
     pub(crate) fn tile_count(&self) -> u8 {
@@ -96,6 +102,16 @@ mod tests {
         floor.add_tiles(Color::Blue, 9);
 
         assert_eq!(floor.penalty(), 14);
+    }
+
+    #[test]
+    fn tiles_exclude_the_token() {
+        let mut floor = Floor::default();
+        floor.add_first_player_token();
+        floor.add_tiles(Color::Yellow, 2);
+
+        assert_eq!(floor.tiles().count(Color::Yellow), 2);
+        assert_eq!(floor.tiles().total(), 2);
     }
 
     #[test]
