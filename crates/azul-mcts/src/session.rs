@@ -101,7 +101,11 @@ impl SearchSession {
     pub fn resolve(&mut self, evaluation: &Evaluation) {
         match self.pending.take().expect("a leaf was requested") {
             Pending::RootPriors => {
-                self.tree.set_priors(Tree::ROOT, &evaluation.priors);
+                let priors = match self.config.root_noise {
+                    Some(noise) => noise.mix(&evaluation.priors, &mut self.rng),
+                    None => evaluation.priors.clone(),
+                };
+                self.tree.set_priors(Tree::ROOT, &priors);
                 self.needs_root_priors = false;
             }
             Pending::Leaf(leaf) => {
@@ -259,6 +263,7 @@ fn report(tree: &Tree) -> SearchReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RootNoise;
     use rand_chacha::rand_core::SeedableRng;
 
     const ITERATIONS: u32 = 20;
@@ -313,6 +318,27 @@ mod tests {
 
         let visits: u32 = search.report().moves.iter().map(|stats| stats.visits).sum();
         assert_eq!(visits, ITERATIONS);
+    }
+
+    /// Root moves the search tried, in the order it tried them.
+    fn tried_moves(root_noise: Option<RootNoise>) -> Vec<Move> {
+        let config = SearchConfig {
+            root_noise,
+            ..SearchConfig::puct(ITERATIONS)
+        };
+        let mut search = SearchSession::new(config, Game::new(3), ChaCha8Rng::seed_from_u64(4));
+        run(&mut search);
+        search
+            .report()
+            .moves
+            .iter()
+            .map(|stats| stats.candidate)
+            .collect()
+    }
+
+    #[test]
+    fn root_noise_steers_the_search_away_from_uniform_priors() {
+        assert_ne!(tried_moves(Some(RootNoise::ALPHA_ZERO)), tried_moves(None));
     }
 
     #[test]

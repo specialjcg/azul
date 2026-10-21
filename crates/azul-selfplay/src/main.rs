@@ -17,7 +17,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use azul_encoding::Sample;
 use azul_encoding::write_samples;
-use azul_mcts::SearchConfig;
+use azul_mcts::{RootNoise, SearchConfig};
 use azul_nn::{ModelConfig, NetworkEvaluator, default_device};
 use azul_selfplay::{ConcurrentConfig, SelfPlayConfig, play_concurrently, play_game};
 
@@ -70,7 +70,10 @@ fn run_network(arguments: &Arguments, model: &Path) -> Result<()> {
         evaluator = evaluator.half_precision();
     }
     let config = ConcurrentConfig {
-        search: SearchConfig::puct(arguments.config.iterations),
+        search: SearchConfig {
+            root_noise: Some(RootNoise::ALPHA_ZERO),
+            ..SearchConfig::puct(arguments.config.iterations)
+        },
         sampled_moves: arguments.config.sampled_moves,
         concurrency: NETWORK_CONCURRENCY,
     };

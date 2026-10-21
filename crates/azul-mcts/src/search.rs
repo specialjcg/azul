@@ -2,8 +2,8 @@ use azul_engine::{Game, Move};
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
 
-use crate::Evaluator;
 use crate::session::SearchSession;
+use crate::{Evaluator, RootNoise};
 
 /// How the search picks the move to follow at each node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -24,6 +24,8 @@ pub struct SearchConfig {
     pub exploration: f64,
     /// Selection rule.
     pub selection: Selection,
+    /// Noise mixed into the root priors, for self-play only.
+    pub root_noise: Option<RootNoise>,
 }
 
 impl SearchConfig {
@@ -37,6 +39,7 @@ impl SearchConfig {
             iterations,
             exploration: Self::PUCT_EXPLORATION,
             selection: Selection::Puct,
+            root_noise: None,
         }
     }
 }
@@ -47,6 +50,7 @@ impl Default for SearchConfig {
             iterations: 1_000,
             exploration: std::f64::consts::SQRT_2,
             selection: Selection::Uct,
+            root_noise: None,
         }
     }
 }
@@ -140,6 +144,7 @@ mod tests {
             iterations: ITERATIONS,
             exploration: 1.5,
             selection: Selection::Puct,
+            root_noise: None,
         };
         Mcts::new(config, FavouriteMove(favourite), 6).search(game)
     }

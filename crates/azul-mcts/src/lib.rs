@@ -8,6 +8,7 @@
 mod agent;
 mod evaluator;
 pub mod heuristic;
+mod noise;
 mod playout;
 mod random;
 mod search;
@@ -17,6 +18,7 @@ mod value;
 
 pub use agent::{Agent, MctsAgent, RandomAgent};
 pub use evaluator::{Evaluation, Evaluator};
+pub use noise::RootNoise;
 pub use playout::{GreedyPolicy, Horizon, Playout, PlayoutPolicy, UniformPolicy};
 pub use search::{Mcts, MoveStats, SearchConfig, SearchReport, Selection};
 pub use session::{LeafRequest, SearchSession};

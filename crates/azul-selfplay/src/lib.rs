@@ -265,6 +265,7 @@ mod tests {
             iterations: 12,
             exploration: 1.5,
             selection: azul_mcts::Selection::Puct,
+            root_noise: None,
         },
         sampled_moves: 4,
         concurrency: 3,
