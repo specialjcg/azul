@@ -259,12 +259,6 @@ pub struct AnalysisView {
 
 impl From<&SearchReport> for AnalysisView {
     fn from(report: &SearchReport) -> Self {
-        let visits: u32 = report.moves.iter().map(|stats| stats.visits).sum();
-        let weighted: f64 = report
-            .moves
-            .iter()
-            .map(|stats| f64::from(stats.visits) * stats.mean_value)
-            .sum();
         let mut moves: Vec<MoveAnalysis> = report
             .moves
             .iter()
@@ -279,11 +273,7 @@ impl From<&SearchReport> for AnalysisView {
         moves.reverse();
         moves.sort_by_key(|analysis| std::cmp::Reverse(analysis.visits));
         Self {
-            value: if visits == 0 {
-                0.5
-            } else {
-                weighted / f64::from(visits)
-            },
+            value: report.value(),
             moves,
         }
     }

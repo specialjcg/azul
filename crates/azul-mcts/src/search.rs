@@ -84,6 +84,22 @@ impl SearchReport {
             .max_by_key(|stats| stats.visits)
             .map(|stats| stats.candidate)
     }
+
+    /// Result the search expects for the player to move: the mean value of
+    /// the root moves weighted by their visits, a draw if none was explored.
+    #[must_use]
+    pub fn value(&self) -> f64 {
+        let visits: u32 = self.moves.iter().map(|stats| stats.visits).sum();
+        if visits == 0 {
+            return 0.5;
+        }
+        let weighted: f64 = self
+            .moves
+            .iter()
+            .map(|stats| f64::from(stats.visits) * stats.mean_value)
+            .sum();
+        weighted / f64::from(visits)
+    }
 }
 
 /// UCT search with determinized chance (see the crate documentation).
@@ -236,5 +252,28 @@ mod tests {
 
         let best_stats = report.moves.iter().find(|stats| stats.candidate == best);
         assert_eq!(best_stats.map(|stats| stats.visits), most_visits);
+    }
+
+    fn stats(visits: u32, mean_value: f64) -> MoveStats {
+        MoveStats {
+            candidate: Game::new(1).legal_moves()[0],
+            visits,
+            mean_value,
+            prior: 0.0,
+        }
+    }
+
+    #[test]
+    fn value_is_the_visit_weighted_mean() {
+        let report = SearchReport {
+            moves: vec![stats(3, 1.0), stats(1, 0.0)],
+        };
+
+        assert!((report.value() - 0.75).abs() < 1e-12);
+    }
+
+    #[test]
+    fn unexplored_report_is_a_draw() {
+        assert!((SearchReport::default().value() - 0.5).abs() < 1e-12);
     }
 }
