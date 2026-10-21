@@ -64,6 +64,8 @@ pub struct MoveStats {
     pub visits: u32,
     /// Mean result for the player to move, in `0.0..=1.0`.
     pub mean_value: f64,
+    /// Prior the search gave it (uniform without a network).
+    pub prior: f32,
 }
 
 /// Outcome of one search: statistics of every root move.
@@ -155,6 +157,23 @@ mod tests {
         let favourite = game.legal_moves()[7];
 
         assert_eq!(puct_search(&game, favourite).best_move(), Some(favourite));
+    }
+
+    #[test]
+    fn puct_report_gives_the_root_priors() {
+        let game = Game::new(12);
+        let favourite = game.legal_moves()[2];
+
+        let report = puct_search(&game, favourite);
+
+        for stats in &report.moves {
+            let expected = if stats.candidate == favourite {
+                1.0
+            } else {
+                0.0
+            };
+            assert!((stats.prior - expected).abs() < f32::EPSILON);
+        }
     }
 
     #[test]

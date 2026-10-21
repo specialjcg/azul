@@ -246,14 +246,15 @@ fn report(tree: &Tree) -> SearchReport {
         .edges
         .iter()
         .rev()
-        .filter_map(|edge| edge.child)
-        .map(|child| {
+        .filter_map(|edge| edge.child.map(|child| (child, edge.prior)))
+        .map(|(child, prior)| {
             let node = tree.node(child);
             let (candidate, _) = node.arrival.expect("children have an arrival move");
             MoveStats {
                 candidate,
                 visits: node.visits,
                 mean_value: node.total_value / f64::from(node.visits.max(1)),
+                prior,
             }
         })
         .collect();
