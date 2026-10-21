@@ -259,7 +259,6 @@ gameView model game =
     main_ [ class "layout" ]
         [ div [ class "table" ]
             [ statusLine model game
-            , boardView model game aiSeat
             , View.Factories.view
                 { selection = model.selection
                 , hint = model.hint
@@ -271,7 +270,10 @@ gameView model game =
                         Nothing
                 }
                 game
-            , boardView model game model.humanSeat
+            , div [ class "boards" ]
+                [ boardView model game model.humanSeat
+                , boardView model game aiSeat
+                ]
             ]
         , View.Analysis.view
             { perspective =

@@ -167,7 +167,10 @@ heatmapRow ( factory, shares ) =
 
 heatCell : Float -> Html msg
 heatCell share =
-    td [ style "background" ("rgba(240, 160, 60, " ++ String.fromFloat (min 1 (share * 1.5)) ++ ")") ]
+    td
+        [ style "background" ("rgba(31, 78, 158, " ++ String.fromFloat (min 1 (share * 1.5 + 0.05)) ++ ")")
+        , classList [ ( "strong", share > 0.3 ) ]
+        ]
         [ if share > 0 then
             text (percent share)
 

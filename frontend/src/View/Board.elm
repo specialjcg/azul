@@ -36,13 +36,39 @@ view config player =
                 text ""
             , span [ class "score" ] [ text (String.fromInt player.score ++ " pts") ]
             ]
+        , scoreTrack player.score
         , div [ class "board-body" ]
-            [ div [ class "lines" ] (List.indexedMap (lineView config) player.lines)
+            [ div [ class "pattern" ]
+                [ div [ class "lines" ] (List.indexedMap (lineView config) player.lines)
+                , div [ class "arrows", attribute "aria-hidden" "true" ]
+                    (List.map (\_ -> span [ class "arrow" ] []) player.lines)
+                ]
             , div [ class "wall", attribute "role" "img", attribute "aria-label" ("Mur de " ++ config.name) ]
                 (List.map cellView player.wall)
             , floorView config player.floor
             ]
         ]
+
+
+{-| The printed 0–99 track around a real board; past 99 the marker starts
+again from 0, as the 100-point tile does.
+-}
+scoreTrack : Int -> Html msg
+scoreTrack score =
+    let
+        cell n =
+            div [ classList [ ( "track-cell", True ), ( "marker", n == modBy 100 score ) ] ]
+                [ text
+                    (if modBy 5 n == 0 then
+                        String.fromInt n
+
+                     else
+                        ""
+                    )
+                ]
+    in
+    div [ class "score-track", attribute "role" "img", attribute "aria-label" ("Piste de score : " ++ String.fromInt score ++ " points") ]
+        (List.map cell (List.range 0 99))
 
 
 destination : Config msg -> Maybe Int -> List (Html msg) -> Html msg
