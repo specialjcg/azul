@@ -10,7 +10,7 @@ use burn::tensor::activation::sigmoid;
 const FEED_FORWARD_RATIO: usize = 4;
 
 /// Network size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModelConfig {
     /// Width of every token embedding.
     pub width: usize,
@@ -18,6 +18,8 @@ pub struct ModelConfig {
     pub layers: usize,
     /// Attention heads per layer; must divide `width`.
     pub heads: usize,
+    /// Dropout rate in the trunk, only active on an autodiff device.
+    pub dropout: f64,
 }
 
 impl Default for ModelConfig {
@@ -26,6 +28,7 @@ impl Default for ModelConfig {
             width: 128,
             layers: 4,
             heads: 4,
+            dropout: 0.0,
         }
     }
 }
@@ -61,7 +64,7 @@ impl AzulNet {
             config.heads,
             config.layers,
         )
-        .with_dropout(0.0)
+        .with_dropout(config.dropout)
         .with_norm_first(true);
         Self {
             feature_projection: LinearConfig::new(FEATURE_COUNT, config.width).init(device),
@@ -158,5 +161,32 @@ mod tests {
         {
             assert!((left - right).abs() < 1e-4, "{left} vs {right}");
         }
+    }
+
+    const DROPPING: ModelConfig = ModelConfig {
+        dropout: 0.5,
+        ..SMALL
+    };
+
+    fn values_twice(device: &Device) -> (Vec<f32>, Vec<f32>) {
+        let network = AzulNet::new(DROPPING, device);
+        let batch = Batch::new(&[opening_sample(5)], device);
+        let once = network.forward(batch.tokens.clone(), batch.token_types.clone());
+        let twice = network.forward(batch.tokens, batch.token_types);
+        (floats(once.policy_logits), floats(twice.policy_logits))
+    }
+
+    #[test]
+    fn dropout_leaves_inference_deterministic() {
+        let (once, twice) = values_twice(&device());
+
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn dropout_perturbs_training_passes() {
+        let (once, twice) = values_twice(&device().autodiff());
+
+        assert_ne!(once, twice);
     }
 }

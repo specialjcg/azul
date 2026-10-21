@@ -14,6 +14,7 @@ pub(crate) const SMALL: ModelConfig = ModelConfig {
     width: 32,
     layers: 2,
     heads: 4,
+    dropout: 0.0,
 };
 
 /// Opening position of `seed`, uniform policy over legal moves, even value.

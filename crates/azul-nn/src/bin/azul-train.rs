@@ -1,9 +1,14 @@
-//! `azul-train <shard-dir> <model-file> [epochs [init-model]]`
+//! `azul-train [options] <shard-dir> <model-file> [epochs [init-model]]`
 //!
 //! Trains the network on every shard of `<shard-dir>`, from `init-model`'s
 //! weights if given, else from scratch. Whole shards are held out for
-//! validation, and keeps the weights of the epoch with the
-//! lowest validation loss.
+//! validation. Keeps the weights of the epoch with the lowest validation
+//! value loss, the head that overfits, and stops after `--patience` epochs
+//! without improvement.
+//!
+//! Options: `--value-weight <w>` (default 1), `--weight-decay <d>`
+//! (default 1e-4), `--dropout <p>` (default 0), `--patience <epochs>`
+//! (default 2).
 
 use std::fs::File;
 use std::io::BufReader;
@@ -13,7 +18,8 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use azul_encoding::{Sample, read_samples};
 use azul_nn::{
-    AzulNet, Batch, Losses, ModelConfig, TrainConfig, Trainer, default_device, evaluate,
+    AzulNet, Batch, EarlyStopping, Losses, ModelConfig, TrainConfig, Trainer, Verdict,
+    default_device, evaluate,
 };
 use burn::module::Module;
 use burn::prelude::Device;
@@ -27,37 +33,101 @@ const LOG_EVERY_STEPS: usize = 200;
 const DEFAULT_EPOCHS: usize = 10;
 const SHUFFLE_SEED: u64 = 0;
 
-fn main() -> Result<()> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let (shard_dir, model_file, epochs, init_model) = match arguments.as_slice() {
+/// Command line, parsed.
+#[derive(Debug, Clone, PartialEq)]
+struct Arguments {
+    shard_dir: PathBuf,
+    model_file: PathBuf,
+    epochs: usize,
+    init_model: Option<PathBuf>,
+    train: TrainConfig,
+    dropout: f64,
+    patience: usize,
+}
+
+const USAGE: &str = "usage: azul-train [--value-weight <w>] [--weight-decay <d>] \
+    [--dropout <p>] [--patience <epochs>] <shard-dir> <model-file> [epochs [init-model]]";
+const DEFAULT_PATIENCE: usize = 2;
+
+fn parse_arguments(arguments: &[String]) -> Result<Arguments> {
+    let mut train = TrainConfig::default();
+    let mut dropout = 0.0;
+    let mut patience = DEFAULT_PATIENCE;
+    let mut positional = Vec::new();
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
+        let Some(option) = argument.strip_prefix("--") else {
+            positional.push(argument.as_str());
+            continue;
+        };
+        let value = remaining
+            .next()
+            .with_context(|| format!("--{option} needs a value"))?;
+        match option {
+            "value-weight" => train.value_weight = parse_number(option, value)?,
+            "weight-decay" => train.weight_decay = parse_number(option, value)?,
+            "dropout" => dropout = parse_number(option, value)?,
+            "patience" => patience = parse_number(option, value)?,
+            _ => bail!("unknown option --{option}\n{USAGE}"),
+        }
+    }
+    let (shard_dir, model_file, epochs, init_model) = match positional.as_slice() {
         [shard_dir, model_file] => (shard_dir, model_file, DEFAULT_EPOCHS, None),
-        [shard_dir, model_file, epochs] => (shard_dir, model_file, parse_epochs(epochs)?, None),
+        [shard_dir, model_file, epochs] => {
+            (shard_dir, model_file, parse_number("epochs", epochs)?, None)
+        }
         [shard_dir, model_file, epochs, init_model] => (
             shard_dir,
             model_file,
-            parse_epochs(epochs)?,
-            Some(Path::new(init_model)),
+            parse_number("epochs", epochs)?,
+            Some(PathBuf::from(init_model)),
         ),
-        _ => bail!("usage: azul-train <shard-dir> <model-file> [epochs [init-model]]"),
+        _ => bail!(USAGE),
     };
-    let (mut training, validation) = load_split(Path::new(shard_dir))?;
+    Ok(Arguments {
+        shard_dir: PathBuf::from(shard_dir),
+        model_file: PathBuf::from(model_file),
+        epochs,
+        init_model,
+        train,
+        dropout,
+        patience,
+    })
+}
+
+fn parse_number<T: std::str::FromStr>(name: &str, value: &str) -> Result<T> {
+    value
+        .parse()
+        .map_err(|_| anyhow::anyhow!("{name}: not a number: {value}"))
+}
+
+fn main() -> Result<()> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments = parse_arguments(&arguments)?;
+    let (mut training, validation) = load_split(&arguments.shard_dir)?;
     eprintln!(
-        "{} training samples, {} validation samples",
+        "{} training samples, {} validation samples, {:?}, dropout {}",
         training.len(),
-        validation.len()
+        validation.len(),
+        arguments.train,
+        arguments.dropout
     );
 
     let device = default_device().autodiff();
-    let mut network = AzulNet::new(ModelConfig::default(), &device);
-    if let Some(init_model) = init_model {
+    let model = ModelConfig {
+        dropout: arguments.dropout,
+        ..ModelConfig::default()
+    };
+    let mut network = AzulNet::new(model, &device);
+    if let Some(init_model) = &arguments.init_model {
         network = network
             .try_load_file(init_model)
             .with_context(|| format!("cannot load {}", init_model.display()))?;
     }
-    let mut trainer = Trainer::new(network, TrainConfig::default());
+    let mut trainer = Trainer::new(network, arguments.train);
     let mut shuffler = ChaCha8Rng::seed_from_u64(SHUFFLE_SEED);
-    let mut best_validation = f32::INFINITY;
-    for epoch in 1..=epochs {
+    let mut stopping = EarlyStopping::new(arguments.patience);
+    for epoch in 1..=arguments.epochs {
         let started = Instant::now();
         shuffle(&mut training, &mut shuffler);
         let train_losses = train_epoch(&mut trainer, &training, &device);
@@ -66,21 +136,26 @@ fn main() -> Result<()> {
             "epoch {epoch}: train {train_losses:?}, validation {validation_losses:?} ({:.1?})",
             started.elapsed()
         );
-        if validation_losses.total() < best_validation {
-            best_validation = validation_losses.total();
-            trainer
-                .network()
-                .clone()
-                .save_file(PathBuf::from(model_file))
-                .context("cannot save model")?;
-            eprintln!("epoch {epoch}: best validation so far, model saved");
+        match stopping.observe(validation_losses.value) {
+            Verdict::Improved => {
+                trainer
+                    .network()
+                    .clone()
+                    .save_file(arguments.model_file.clone())
+                    .context("cannot save model")?;
+                eprintln!("epoch {epoch}: best validation value so far, model saved");
+            }
+            Verdict::Continue => {}
+            Verdict::Stop => {
+                eprintln!(
+                    "epoch {epoch}: no value improvement for {} epochs, stopping",
+                    arguments.patience
+                );
+                break;
+            }
         }
     }
     Ok(())
-}
-
-fn parse_epochs(epochs: &str) -> Result<usize> {
-    epochs.parse().context("epochs must be a positive integer")
 }
 
 /// Reads every shard; one shard in [`VALIDATION_EVERY`] goes to validation.
@@ -154,5 +229,45 @@ fn mean_losses(
     Losses {
         policy: policy_sum / count,
         value: value_sum / count,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(line: &str) -> Result<Arguments> {
+        let arguments: Vec<String> = line.split_whitespace().map(String::from).collect();
+        parse_arguments(&arguments)
+    }
+
+    #[test]
+    fn positional_arguments_keep_the_defaults() {
+        let arguments = parse("shards model.bpk 4 gen3.bpk").expect("valid line");
+
+        assert_eq!(arguments.epochs, 4);
+        assert_eq!(arguments.init_model, Some(PathBuf::from("gen3.bpk")));
+        assert_eq!(arguments.train, TrainConfig::default());
+        assert_eq!(arguments.patience, DEFAULT_PATIENCE);
+    }
+
+    #[test]
+    fn options_set_the_regularization() {
+        let arguments = parse(
+            "--value-weight 0.5 shards --weight-decay 0.01 model.bpk --dropout 0.1 --patience 3",
+        )
+        .expect("valid line");
+
+        assert_eq!(arguments.train.value_weight, 0.5);
+        assert_eq!(arguments.train.weight_decay, 0.01);
+        assert_eq!(arguments.dropout, 0.1);
+        assert_eq!(arguments.patience, 3);
+        assert_eq!(arguments.epochs, DEFAULT_EPOCHS);
+    }
+
+    #[test]
+    fn unknown_options_and_missing_values_are_rejected() {
+        assert!(parse("--learning-rate 1 shards model.bpk").is_err());
+        assert!(parse("shards model.bpk --dropout").is_err());
     }
 }

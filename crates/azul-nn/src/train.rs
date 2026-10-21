@@ -11,6 +11,8 @@ pub struct TrainConfig {
     pub learning_rate: f64,
     /// AdamW decoupled weight decay.
     pub weight_decay: f32,
+    /// Weight of the value loss against the policy loss in the objective.
+    pub value_weight: f32,
 }
 
 impl Default for TrainConfig {
@@ -18,6 +20,7 @@ impl Default for TrainConfig {
         Self {
             learning_rate: 1e-3,
             weight_decay: 1e-4,
+            value_weight: 1.0,
         }
     }
 }
@@ -32,10 +35,64 @@ pub struct Losses {
 }
 
 impl Losses {
-    /// Sum of both losses, the quantity minimized.
+    /// Sum of both losses.
     #[must_use]
     pub fn total(&self) -> f32 {
         self.policy + self.value
+    }
+
+    /// The quantity minimized: the policy loss plus the value loss scaled by
+    /// `value_weight`.
+    #[must_use]
+    pub fn objective(&self, value_weight: f32) -> f32 {
+        self.policy + value_weight * self.value
+    }
+}
+
+/// What [`EarlyStopping::observe`] concludes from one validation loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Lowest loss so far: keep these weights.
+    Improved,
+    /// No improvement yet, but within patience.
+    Continue,
+    /// No improvement for `patience` epochs: stop training.
+    Stop,
+}
+
+/// Stops training once the watched loss has not improved for `patience`
+/// consecutive epochs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EarlyStopping {
+    patience: usize,
+    best: f32,
+    stale_epochs: usize,
+}
+
+impl EarlyStopping {
+    /// Watcher that tolerates `patience` epochs without improvement.
+    #[must_use]
+    pub const fn new(patience: usize) -> Self {
+        Self {
+            patience,
+            best: f32::INFINITY,
+            stale_epochs: 0,
+        }
+    }
+
+    /// Records the loss of one epoch.
+    pub fn observe(&mut self, loss: f32) -> Verdict {
+        if loss < self.best {
+            self.best = loss;
+            self.stale_epochs = 0;
+            return Verdict::Improved;
+        }
+        self.stale_epochs += 1;
+        if self.stale_epochs >= self.patience {
+            Verdict::Stop
+        } else {
+            Verdict::Continue
+        }
     }
 }
 
@@ -67,7 +124,7 @@ impl Trainer {
             .forward(batch.tokens.clone(), batch.token_types.clone());
         let (policy_loss, value_loss) = loss_tensors(prediction, &batch);
         let losses = to_losses(policy_loss.clone(), value_loss.clone());
-        let gradients = (policy_loss + value_loss).backward();
+        let gradients = (policy_loss + value_loss.mul_scalar(self.config.value_weight)).backward();
         let gradients = GradientsParams::from_grads(gradients, &self.network);
         // Module clones share their parameter storage; the step returns the updated module.
         self.network =
@@ -137,6 +194,34 @@ mod tests {
         sample.policy = [0.0; MOVE_SLOTS];
         sample.policy[slot] = 1.0;
         sample
+    }
+
+    #[test]
+    fn objective_weights_the_value_loss() {
+        let losses = Losses {
+            policy: 1.0,
+            value: 2.0,
+        };
+
+        assert!((losses.objective(0.5) - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn early_stopping_keeps_improvements_and_stops_after_patience() {
+        let mut stopping = EarlyStopping::new(2);
+
+        let verdicts = [0.3, 0.2, 0.25, 0.2, 0.21].map(|loss| stopping.observe(loss));
+
+        assert_eq!(
+            verdicts,
+            [
+                Verdict::Improved,
+                Verdict::Improved,
+                Verdict::Continue,
+                Verdict::Stop,
+                Verdict::Stop,
+            ]
+        );
     }
 
     #[test]
