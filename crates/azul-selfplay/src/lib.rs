@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use azul_encoding::{MOVE_SLOTS, Position, Sample, encode, slot_of};
+use azul_encoding::{MOVE_SLOTS, Position, Sample, encode, final_margin, slot_of};
 use azul_engine::{Game, Move, PlayerId};
 use azul_mcts::{
     Evaluation, Evaluator, GreedyPolicy, Horizon, LeafRequest, Playout, SearchConfig, SearchReport,
@@ -164,6 +164,7 @@ impl SelfPlayGame {
                 position,
                 policy,
                 value: value_target(result.for_player(mover) as f32, searched),
+                margin: Some(final_margin(&self.game, mover)),
             })
             .collect()
     }
@@ -282,6 +283,23 @@ mod tests {
         let winning = samples.iter().filter(|sample| sample.value > 0.5).count();
         let losing = samples.iter().filter(|sample| sample.value < 0.5).count();
         assert!(winning > 0 && losing > 0);
+    }
+
+    #[test]
+    fn both_sides_carry_opposite_final_margins() {
+        let margins: Vec<f32> = play_game(CONFIG, 3)
+            .iter()
+            .map(|sample| sample.margin.expect("self-play knows the final scores"))
+            .collect();
+
+        let first = margins[0];
+        assert!(first.abs() > 0.0);
+        assert!(
+            margins
+                .iter()
+                .all(|margin| (margin - first).abs() < 1e-6 || (margin + first).abs() < 1e-6)
+        );
+        assert!(margins.iter().any(|margin| (margin + first).abs() < 1e-6));
     }
 
     const CONCURRENT: ConcurrentConfig = ConcurrentConfig {

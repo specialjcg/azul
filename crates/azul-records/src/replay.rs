@@ -1,6 +1,6 @@
 //! Replays a record through our engine, checking every move and the result.
 
-use azul_encoding::{MOVE_SLOTS, Sample, encode, move_from_slot, slot_of};
+use azul_encoding::{MOVE_SLOTS, Sample, encode, final_margin, move_from_slot, slot_of};
 use azul_engine::{Color, Deal, DealError, Game, IllegalMove, Move, Outcome, PlayerId, TileCounts};
 use thiserror::Error;
 
@@ -190,6 +190,7 @@ impl Replay {
                     position: encode(&replayed.position),
                     policy,
                     value: result_for(outcome, mover),
+                    margin: Some(final_margin(&self.end, mover)),
                 }
             })
             .collect()

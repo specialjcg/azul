@@ -6,8 +6,9 @@
 //! value loss, the head that overfits, and stops after `--patience` epochs
 //! without improvement.
 //!
-//! Options: `--value-weight <w>` (default 1), `--weight-decay <d>`
-//! (default 1e-4), `--dropout <p>` (default 0), `--patience <epochs>`
+//! Options: `--value-weight <w>` (default 1), `--margin-weight <w>`
+//! (default 0.5, the margin head learning from format 2 shards only),
+//! `--weight-decay <d>` (default 1e-4), `--dropout <p>` (default 0), `--patience <epochs>`
 //! (default 2).
 
 use std::fs::File;
@@ -45,7 +46,7 @@ struct Arguments {
     patience: usize,
 }
 
-const USAGE: &str = "usage: azul-train [--value-weight <w>] [--weight-decay <d>] \
+const USAGE: &str = "usage: azul-train [--value-weight <w>] [--margin-weight <w>] [--weight-decay <d>] \
     [--dropout <p>] [--patience <epochs>] <shard-dir> <model-file> [epochs [init-model]]";
 const DEFAULT_PATIENCE: usize = 2;
 
@@ -65,6 +66,7 @@ fn parse_arguments(arguments: &[String]) -> Result<Arguments> {
             .with_context(|| format!("--{option} needs a value"))?;
         match option {
             "value-weight" => train.value_weight = parse_number(option, value)?,
+            "margin-weight" => train.margin_weight = parse_number(option, value)?,
             "weight-decay" => train.weight_decay = parse_number(option, value)?,
             "dropout" => dropout = parse_number(option, value)?,
             "patience" => patience = parse_number(option, value)?,
@@ -121,7 +123,7 @@ fn main() -> Result<()> {
     let mut network = AzulNet::new(model, &device);
     if let Some(init_model) = &arguments.init_model {
         network = network
-            .try_load_file(init_model)
+            .load_weights(init_model)
             .with_context(|| format!("cannot load {}", init_model.display()))?;
     }
     let mut trainer = Trainer::new(network, arguments.train);
@@ -220,15 +222,22 @@ fn mean_losses(
 ) -> Losses {
     let mut policy_sum = 0.0;
     let mut value_sum = 0.0;
+    let mut margin_sum = 0.0;
+    let mut margin_count = 0;
     for chunk in samples.chunks(BATCH_SIZE) {
-        let losses = per_batch(Batch::new(chunk, device));
+        let batch = Batch::new(chunk, device);
+        let known_margins = batch.margin_count;
+        let losses = per_batch(batch);
         policy_sum += losses.policy * chunk.len() as f32;
         value_sum += losses.value * chunk.len() as f32;
+        margin_sum += losses.margin * known_margins as f32;
+        margin_count += known_margins;
     }
     let count = samples.len().max(1) as f32;
     Losses {
         policy: policy_sum / count,
         value: value_sum / count,
+        margin: margin_sum / margin_count.max(1) as f32,
     }
 }
 
@@ -254,11 +263,12 @@ mod tests {
     #[test]
     fn options_set_the_regularization() {
         let arguments = parse(
-            "--value-weight 0.5 shards --weight-decay 0.01 model.bpk --dropout 0.1 --patience 3",
+            "--value-weight 0.5 shards --weight-decay 0.01 model.bpk --dropout 0.1 --patience 3 --margin-weight 0.2",
         )
         .expect("valid line");
 
         assert_eq!(arguments.train.value_weight, 0.5);
+        assert_eq!(arguments.train.margin_weight, 0.2);
         assert_eq!(arguments.train.weight_decay, 0.01);
         assert_eq!(arguments.dropout, 0.1);
         assert_eq!(arguments.patience, 3);

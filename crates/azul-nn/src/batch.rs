@@ -12,6 +12,12 @@ pub struct Batch {
     pub policy: Tensor<2>,
     /// Results for the player to move, `[batch, 1]`.
     pub value: Tensor<2>,
+    /// Margin targets, 0 where unknown, `[batch, 1]`.
+    pub margin: Tensor<2>,
+    /// 1 where the margin is known, else 0, `[batch, 1]`.
+    pub margin_known: Tensor<2>,
+    /// Samples whose margin is known.
+    pub margin_count: usize,
 }
 
 impl Batch {
@@ -23,11 +29,25 @@ impl Batch {
         let (tokens, token_types) = position_tensors(&positions, device);
         let policy: Vec<f32> = samples.iter().flat_map(|sample| sample.policy).collect();
         let value: Vec<f32> = samples.iter().map(|sample| sample.value).collect();
+        let margin: Vec<f32> = samples
+            .iter()
+            .map(|sample| sample.margin.unwrap_or(0.0))
+            .collect();
+        let margin_known: Vec<f32> = samples
+            .iter()
+            .map(|sample| if sample.margin.is_some() { 1.0 } else { 0.0 })
+            .collect();
         Self {
             tokens,
             token_types,
             policy: Tensor::from_data(TensorData::new(policy, [count, MOVE_SLOTS]), device),
             value: Tensor::from_data(TensorData::new(value, [count, 1]), device),
+            margin: Tensor::from_data(TensorData::new(margin, [count, 1]), device),
+            margin_known: Tensor::from_data(TensorData::new(margin_known, [count, 1]), device),
+            margin_count: samples
+                .iter()
+                .filter(|sample| sample.margin.is_some())
+                .count(),
         }
     }
 }
@@ -85,5 +105,22 @@ mod tests {
             .expect("tensor holds f32");
 
         assert_eq!(values, vec![1.0]);
+    }
+
+    #[test]
+    fn unknown_margins_are_masked() {
+        let mut known = opening_sample(1);
+        known.margin = Some(-0.5);
+        let mut unknown = opening_sample(2);
+        unknown.margin = None;
+
+        let batch = Batch::new(&[known, unknown], &device());
+        let floats = |tensor: Tensor<2>| -> Vec<f32> {
+            tensor.into_data().try_to_vec().expect("tensor holds f32")
+        };
+
+        assert_eq!(batch.margin_count, 1);
+        assert_eq!(floats(batch.margin), vec![-0.5, 0.0]);
+        assert_eq!(floats(batch.margin_known), vec![1.0, 0.0]);
     }
 }

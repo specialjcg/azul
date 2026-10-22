@@ -32,5 +32,6 @@ pub(crate) fn opening_sample(seed: u64) -> Sample {
         position: encode(&game),
         policy,
         value: 0.5,
+        margin: Some(0.0),
     }
 }

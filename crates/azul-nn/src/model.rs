@@ -3,7 +3,10 @@ use burn::nn::transformer::{
     TransformerEncoder, TransformerEncoderConfig, TransformerEncoderInput,
 };
 use burn::nn::{Embedding, EmbeddingConfig, Linear, LinearConfig, Relu};
+use std::path::Path;
+
 use burn::prelude::*;
+use burn::store::RecordError;
 use burn::tensor::activation::sigmoid;
 
 /// Feed-forward width of each transformer layer, relative to the token width.
@@ -40,9 +43,13 @@ pub struct Prediction {
     pub policy_logits: Tensor<2>,
     /// Win probability of the player to move, `[batch, 1]`.
     pub value: Tensor<2>,
+    /// Final score difference for the player to move, squashed into
+    /// `-1..=1` as [`azul_encoding::margin_target`] does, `[batch, 1]`.
+    pub margin: Tensor<2>,
 }
 
-/// Token embedding, transformer trunk, and policy and value heads.
+/// Token embedding, transformer trunk, and policy, value and margin heads;
+/// the margin head shares the value head's hidden layer.
 #[derive(Module, Debug)]
 pub struct AzulNet {
     feature_projection: Linear,
@@ -51,6 +58,8 @@ pub struct AzulNet {
     policy_head: Linear,
     value_hidden: Linear,
     value_output: Linear,
+    /// Always present, except while loading weights saved without it.
+    margin_output: Option<Linear>,
     activation: Relu,
 }
 
@@ -73,6 +82,7 @@ impl AzulNet {
             policy_head: LinearConfig::new(config.width, MOVES_PER_SOURCE).init(device),
             value_hidden: LinearConfig::new(config.width, config.width).init(device),
             value_output: LinearConfig::new(config.width, 1).init(device),
+            margin_output: Some(LinearConfig::new(config.width, 1).init(device)),
             activation: Relu::new(),
         }
     }
@@ -94,11 +104,40 @@ impl AzulNet {
 
         let pooled = encoded.mean_dim(1).reshape([batch_size, width]);
         let hidden = self.activation.forward(self.value_hidden.forward(pooled));
-        let value = sigmoid(self.value_output.forward(hidden));
+        let value = sigmoid(self.value_output.forward(hidden.clone()));
+        let margin = self
+            .margin_output
+            .as_ref()
+            .expect("networks carry a margin head")
+            .forward(hidden)
+            .tanh();
         Prediction {
             policy_logits,
             value,
+            margin,
         }
+    }
+
+    /// Loads weights saved by training. Weights saved before the margin head
+    /// existed load too, the margin head keeping its fresh weights.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file is missing or matches neither shape.
+    pub fn load_weights(self, path: &Path) -> Result<Self, RecordError> {
+        let fresh_margin = self.margin_output.clone();
+        self.clone().try_load_file(path).or_else(|error| {
+            Self {
+                margin_output: None,
+                ..self
+            }
+            .try_load_file(path)
+            .map(|network| Self {
+                margin_output: fresh_margin,
+                ..network
+            })
+            .map_err(|_| error)
+        })
     }
 }
 
@@ -134,6 +173,82 @@ mod tests {
         let values = floats(predict(&[opening_sample(3)]).value);
 
         assert!(values.iter().all(|value| (0.0..=1.0).contains(value)));
+    }
+
+    #[test]
+    fn margin_is_bounded() {
+        let margins = floats(predict(&[opening_sample(3), opening_sample(4)]).margin);
+
+        assert_eq!(margins.len(), 2);
+        assert!(margins.iter().all(|margin| (-1.0..=1.0).contains(margin)));
+    }
+
+    fn weights_file(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("azul-nn-{}-{name}.bpk", std::process::id()))
+    }
+
+    fn values(network: &AzulNet, device: &Device) -> Vec<f32> {
+        let batch = Batch::new(&[opening_sample(6)], device);
+        floats(network.forward(batch.tokens, batch.token_types).value)
+    }
+
+    #[test]
+    fn saved_weights_load_back() {
+        let device = device();
+        let saved = AzulNet::new(SMALL, &device);
+        let path = weights_file("full");
+        saved.clone().save_file(&path).expect("saving succeeds");
+
+        let loaded = AzulNet::new(SMALL, &device).load_weights(&path);
+        let loaded_values = loaded.map(|network| values(&network, &device));
+        std::fs::remove_file(&path).ok();
+
+        assert_eq!(
+            loaded_values.expect("weights match"),
+            values(&saved, &device)
+        );
+    }
+
+    #[test]
+    fn weights_without_margin_head_load_with_a_fresh_one() {
+        let device = device();
+        let saved = AzulNet::new(SMALL, &device);
+        let path = weights_file("old");
+        AzulNet {
+            margin_output: None,
+            ..saved.clone()
+        }
+        .save_file(&path)
+        .expect("saving succeeds");
+
+        let loaded = AzulNet::new(SMALL, &device)
+            .load_weights(&path)
+            .map(|network| (values(&network, &device), network.margin_output.is_some()));
+        std::fs::remove_file(&path).ok();
+
+        let (loaded_values, has_margin_head) = loaded.expect("old weights load");
+        assert_eq!(loaded_values, values(&saved, &device));
+        assert!(has_margin_head);
+    }
+
+    #[test]
+    fn weights_of_another_shape_do_not_load() {
+        let device = device();
+        let path = weights_file("other");
+        AzulNet::new(
+            ModelConfig {
+                width: 2 * SMALL.width,
+                ..SMALL
+            },
+            &device,
+        )
+        .save_file(&path)
+        .expect("saving succeeds");
+
+        let loaded = AzulNet::new(SMALL, &device).load_weights(&path);
+        std::fs::remove_file(&path).ok();
+
+        assert!(loaded.is_err());
     }
 
     #[test]

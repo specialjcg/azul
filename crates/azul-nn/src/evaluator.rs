@@ -56,7 +56,7 @@ impl NetworkEvaluator {
     /// Fails when the file is missing or does not match `config`.
     pub fn load(path: &Path, config: ModelConfig, device: Device) -> Result<Self> {
         let network = AzulNet::new(config, &device)
-            .try_load_file(path)
+            .load_weights(path)
             .with_context(|| format!("cannot load network from {}", path.display()))?;
         Ok(Self::new(network, device))
     }

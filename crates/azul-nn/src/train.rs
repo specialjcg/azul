@@ -13,6 +13,8 @@ pub struct TrainConfig {
     pub weight_decay: f32,
     /// Weight of the value loss against the policy loss in the objective.
     pub value_weight: f32,
+    /// Weight of the margin loss against the policy loss in the objective.
+    pub margin_weight: f32,
 }
 
 impl Default for TrainConfig {
@@ -21,6 +23,7 @@ impl Default for TrainConfig {
             learning_rate: 1e-3,
             weight_decay: 1e-4,
             value_weight: 1.0,
+            margin_weight: 0.5,
         }
     }
 }
@@ -32,20 +35,22 @@ pub struct Losses {
     pub policy: f32,
     /// Squared error of the predicted win probability.
     pub value: f32,
+    /// Squared error of the predicted margin, over samples that know it.
+    pub margin: f32,
 }
 
 impl Losses {
-    /// Sum of both losses.
+    /// Sum of the losses.
     #[must_use]
     pub fn total(&self) -> f32 {
-        self.policy + self.value
+        self.policy + self.value + self.margin
     }
 
-    /// The quantity minimized: the policy loss plus the value loss scaled by
-    /// `value_weight`.
+    /// The quantity minimized: the policy loss plus the value and margin
+    /// losses scaled by their weights in `config`.
     #[must_use]
-    pub fn objective(&self, value_weight: f32) -> f32 {
-        self.policy + value_weight * self.value
+    pub fn objective(&self, config: &TrainConfig) -> f32 {
+        self.policy + config.value_weight * self.value + config.margin_weight * self.margin
     }
 }
 
@@ -122,9 +127,12 @@ impl Trainer {
         let prediction = self
             .network
             .forward(batch.tokens.clone(), batch.token_types.clone());
-        let (policy_loss, value_loss) = loss_tensors(prediction, &batch);
-        let losses = to_losses(policy_loss.clone(), value_loss.clone());
-        let gradients = (policy_loss + value_loss.mul_scalar(self.config.value_weight)).backward();
+        let loss = LossTensors::new(prediction, &batch);
+        let losses = loss.clone().losses();
+        let gradients = (loss.policy
+            + loss.value.mul_scalar(self.config.value_weight)
+            + loss.margin.mul_scalar(self.config.margin_weight))
+        .backward();
         let gradients = GradientsParams::from_grads(gradients, &self.network);
         // Module clones share their parameter storage; the step returns the updated module.
         self.network =
@@ -144,8 +152,7 @@ impl Trainer {
 #[must_use]
 pub fn evaluate(network: &AzulNet, batch: Batch) -> Losses {
     let prediction = network.forward(batch.tokens.clone(), batch.token_types.clone());
-    let (policy_loss, value_loss) = loss_tensors(prediction, &batch);
-    to_losses(policy_loss, value_loss)
+    LossTensors::new(prediction, &batch).losses()
 }
 
 /// Share of `batch` whose most likely target move is the network's top move.
@@ -157,23 +164,42 @@ pub fn policy_accuracy(network: &AzulNet, batch: Batch) -> f32 {
     scalar(predicted.equal(expected).float().mean())
 }
 
-/// Soft-target cross-entropy for the policy, squared error for the value.
-fn loss_tensors(prediction: Prediction, batch: &Batch) -> (Tensor<1>, Tensor<1>) {
-    let log_probabilities = log_softmax(prediction.policy_logits, 1);
-    let policy_loss = (batch.policy.clone() * log_probabilities)
-        .sum_dim(1)
-        .mean()
-        .neg();
-    let value_loss = (prediction.value - batch.value.clone())
-        .powf_scalar(2.0)
-        .mean();
-    (policy_loss, value_loss)
+/// Soft-target cross-entropy for the policy, squared error for the value
+/// and for the known margins.
+#[derive(Clone)]
+struct LossTensors {
+    policy: Tensor<1>,
+    value: Tensor<1>,
+    margin: Tensor<1>,
 }
 
-fn to_losses(policy_loss: Tensor<1>, value_loss: Tensor<1>) -> Losses {
-    Losses {
-        policy: scalar(policy_loss),
-        value: scalar(value_loss),
+impl LossTensors {
+    fn new(prediction: Prediction, batch: &Batch) -> Self {
+        let log_probabilities = log_softmax(prediction.policy_logits, 1);
+        let policy = (batch.policy.clone() * log_probabilities)
+            .sum_dim(1)
+            .mean()
+            .neg();
+        let value = (prediction.value - batch.value.clone())
+            .powf_scalar(2.0)
+            .mean();
+        let margin = ((prediction.margin - batch.margin.clone()).powf_scalar(2.0)
+            * batch.margin_known.clone())
+        .sum()
+        .div_scalar(batch.margin_count.max(1) as f32);
+        Self {
+            policy,
+            value,
+            margin,
+        }
+    }
+
+    fn losses(self) -> Losses {
+        Losses {
+            policy: scalar(self.policy),
+            value: scalar(self.value),
+            margin: scalar(self.margin),
+        }
     }
 }
 
@@ -197,13 +223,46 @@ mod tests {
     }
 
     #[test]
-    fn objective_weights_the_value_loss() {
+    fn objective_weights_the_value_and_margin_losses() {
         let losses = Losses {
             policy: 1.0,
             value: 2.0,
+            margin: 4.0,
+        };
+        let config = TrainConfig {
+            value_weight: 0.5,
+            margin_weight: 0.25,
+            ..TrainConfig::default()
         };
 
-        assert!((losses.objective(0.5) - 2.0).abs() < 1e-6);
+        assert!((losses.objective(&config) - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn unknown_margins_cost_nothing() {
+        let device = device();
+        let network = AzulNet::new(SMALL, &device);
+        let mut sample = opening_sample(1);
+        sample.margin = None;
+
+        let losses = evaluate(&network, Batch::new(&[sample], &device));
+
+        assert!(losses.margin.abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn margin_loss_averages_over_known_margins() {
+        let device = device();
+        let network = AzulNet::new(SMALL, &device);
+        let known = opening_sample(1);
+        let mut unknown = known.clone();
+        unknown.margin = None;
+
+        let alone = evaluate(&network, Batch::new(std::slice::from_ref(&known), &device));
+        let mixed = evaluate(&network, Batch::new(&[known, unknown], &device));
+
+        assert!((alone.margin - mixed.margin).abs() < 1e-6);
+        assert!(alone.margin > 0.0);
     }
 
     #[test]
@@ -258,6 +317,7 @@ mod tests {
                 sample.policy = [0.0; MOVE_SLOTS];
                 sample.policy[first_legal.expect("openings have legal moves")] = 1.0;
                 sample.value = if seed % 2 == 0 { 1.0 } else { 0.0 };
+                sample.margin = Some(if seed % 2 == 0 { 0.8 } else { -0.8 });
                 sample
             })
             .collect();
