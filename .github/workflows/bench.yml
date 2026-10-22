@@ -1,0 +1,67 @@
+name: Bench on VPS
+
+# Times AI moves of azul-server on the VPS, in a temporary directory, before
+# deploying: nothing of the running services is touched.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Release holding the model (one .bpk asset)
+        default: model-gen10
+      simulations:
+        description: Simulations per AI move
+        default: '200'
+      moves:
+        description: AI moves to time
+        default: '10'
+
+env:
+  CARGO_TERM_COLOR: always
+  HOST: root@VPS-779132.ssh.vps1euro.fr
+  BENCH_DIR: /tmp/azul-bench
+  BENCH_PORT: '3092'
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release -p azul-server
+      - name: Download model
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "${{ inputs.model }}" --pattern '*.bpk' --output model.bpk
+
+      - name: Setup SSH key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          echo "StrictHostKeyChecking no" >> ~/.ssh/config
+          ssh-keyscan -p 9999 VPS-779132.ssh.vps1euro.fr >> ~/.ssh/known_hosts 2>/dev/null || true
+
+      - name: Bench
+        run: |
+          OPTS="-o Port=9999 -i ~/.ssh/id_deploy -o ConnectTimeout=15 -o ServerAliveInterval=5 -o ServerAliveCountMax=3"
+          # The port 9999 gateway drops connections now and then.
+          retry() {
+            local n=0
+            until "$@"; do
+              n=$((n + 1))
+              if [ "$n" -ge 15 ]; then echo "::error::failed 15 times: $*"; return 1; fi
+              echo "::warning::try $n/15 failed, retrying in 30s"
+              sleep 30
+            done
+          }
+          retry ssh $OPTS "$HOST" "mkdir -p $BENCH_DIR"
+          retry scp $OPTS target/release/azul-server model.bpk deploy_package/bench.sh "$HOST:$BENCH_DIR/"
+          ssh $OPTS "$HOST" "bash $BENCH_DIR/bench.sh $BENCH_DIR $BENCH_PORT ${{ inputs.simulations }} ${{ inputs.moves }}" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up
+        if: always()
+        run: |
+          ssh -o Port=9999 -i ~/.ssh/id_deploy -o ConnectTimeout=15 "$HOST" "rm -rf $BENCH_DIR" || true

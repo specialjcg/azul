@@ -129,9 +129,10 @@ pub struct AiTurn {
     pub game: GameView,
 }
 
-/// The `/api` routes over `state`, sessions included.
+/// The `/api` routes over `state`, sessions included, and `/health`.
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
+        .route("/health", get(|| async { "ok" }))
         .route("/api/games", post(create_game))
         .route("/api/games/{id}", get(show_game))
         .route("/api/games/{id}/moves", post(play_move))
@@ -258,6 +259,13 @@ mod tests {
             .to_bytes();
         let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         (status, json)
+    }
+
+    #[tokio::test]
+    async fn health_answers_ok() {
+        let (status, _) = call(&app(), "GET", "/health", Value::Null).await;
+
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[tokio::test]
