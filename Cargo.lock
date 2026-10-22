@@ -429,6 +429,7 @@ dependencies = [
  "azul-engine",
  "azul-mcts",
  "azul-nn",
+ "rand_chacha 0.10.0",
  "thiserror 2.0.21",
 ]
 

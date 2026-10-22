@@ -1,6 +1,8 @@
 //! Matches between Azul agents, with alternating seats.
 
+mod batched;
 mod spec;
+mod sprt;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -8,7 +10,13 @@ use std::thread;
 use azul_engine::{Game, Outcome, PlayerId};
 use azul_mcts::Agent;
 
+pub use batched::{BatchedConfig, Side, play_batched_match};
 pub use spec::{AgentSpec, InvalidAgentSpec, PlayoutSpec, PolicyKind, PreparedAgent};
+pub use sprt::{Sprt, Verdict};
+
+/// Seed distance between the two sides of a game, so they never mirror
+/// each other's randomness.
+pub const OPPONENT_SEED_OFFSET: u64 = 1 << 32;
 
 /// Tally of a match, from the contender's point of view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -34,6 +42,18 @@ impl MatchResult {
         let games = f64::from(self.games().max(1));
         (f64::from(self.contender_wins) + f64::from(self.draws) / 2.0) / games
     }
+
+    /// Half-width of the 95 % confidence interval of the score rate.
+    #[must_use]
+    pub fn score_margin(&self) -> f64 {
+        let games = f64::from(self.games().max(1));
+        let rate = self.contender_score_rate();
+        let variance = (f64::from(self.contender_wins) * (1.0 - rate).powi(2)
+            + f64::from(self.draws) * (0.5 - rate).powi(2)
+            + f64::from(self.opponent_wins) * rate.powi(2))
+            / games;
+        1.96 * (variance / games).sqrt()
+    }
 }
 
 /// Plays one game; `seats[0]` moves first.
@@ -56,8 +76,9 @@ pub fn play_game(seats: [&mut dyn Agent; 2], seed: u64) -> Outcome {
 }
 
 /// Plays `games` games on `workers` threads, the agents of game `seed`
-/// built by the factories from that seed. The contender moves first in even
-/// games, second in odd ones. The result does not depend on `workers`.
+/// built by the factories from that seed. Games go in pairs dealt alike
+/// (see [`deal_seed`]): the contender moves first in even games, second in
+/// odd ones. The result does not depend on `workers`.
 pub fn play_match(
     contender: impl Fn(u64) -> Box<dyn Agent> + Sync,
     opponent: impl Fn(u64) -> Box<dyn Agent> + Sync,
@@ -94,24 +115,46 @@ fn play_seeded_game(
     let mut opponent_agent = opponent(seed);
     let contender_agent: &mut dyn Agent = contender_agent.as_mut();
     let opponent_agent: &mut dyn Agent = opponent_agent.as_mut();
-    let contender_moves_first = seed.is_multiple_of(2);
-    let (seats, contender_seat) = if contender_moves_first {
-        ([contender_agent, opponent_agent], PlayerId::First)
-    } else {
-        ([opponent_agent, contender_agent], PlayerId::Second)
+    let contender_seat = contender_seat(seed);
+    let seats = match contender_seat {
+        PlayerId::First => [contender_agent, opponent_agent],
+        PlayerId::Second => [opponent_agent, contender_agent],
     };
-    match play_game(seats, seed) {
-        Outcome::Winner(winner) if winner == contender_seat => GameResult::Win,
-        Outcome::Winner(_) => GameResult::Loss,
-        Outcome::Draw => GameResult::Draw,
+    GameResult::new(play_game(seats, deal_seed(seed)), contender_seat)
+}
+
+/// Seed of the tiles of game `game`: both games of a pair share it, so
+/// luck in the draws cancels out once each side has moved first.
+#[must_use]
+pub const fn deal_seed(game: u64) -> u64 {
+    game / 2
+}
+
+/// Seat of the contender in game `game`: first in even games.
+const fn contender_seat(game: u64) -> PlayerId {
+    if game.is_multiple_of(2) {
+        PlayerId::First
+    } else {
+        PlayerId::Second
     }
 }
 
 /// One game from the contender's point of view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GameResult {
     Win,
     Loss,
     Draw,
+}
+
+impl GameResult {
+    fn new(outcome: Outcome, contender_seat: PlayerId) -> Self {
+        match outcome {
+            Outcome::Winner(winner) if winner == contender_seat => Self::Win,
+            Outcome::Winner(_) => Self::Loss,
+            Outcome::Draw => Self::Draw,
+        }
+    }
 }
 
 impl MatchResult {
@@ -166,6 +209,31 @@ mod tests {
         };
 
         assert!((result.contender_score_rate() - 0.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn games_of_a_pair_share_their_deal_and_swap_seats() {
+        assert_eq!(deal_seed(6), deal_seed(7));
+        assert_ne!(deal_seed(7), deal_seed(8));
+        assert_eq!(contender_seat(6), PlayerId::First);
+        assert_eq!(contender_seat(7), PlayerId::Second);
+    }
+
+    #[test]
+    fn margin_shrinks_with_more_games() {
+        let few = MatchResult {
+            contender_wins: 6,
+            opponent_wins: 4,
+            draws: 0,
+        };
+        let many = MatchResult {
+            contender_wins: 60,
+            opponent_wins: 40,
+            draws: 0,
+        };
+
+        assert!(many.score_margin() < few.score_margin());
+        assert!((many.score_margin() - 1.96 * (0.24_f64 / 100.0).sqrt()).abs() < 1e-9);
     }
 
     #[test]
