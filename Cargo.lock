@@ -503,6 +503,7 @@ dependencies = [
  "azul-engine",
  "azul-mcts",
  "azul-nn",
+ "getrandom 0.3.4",
  "http-body-util",
  "serde",
  "serde_json",

@@ -13,17 +13,21 @@ use azul_engine::{Game, Move};
 use serde::{Deserialize, Serialize};
 
 use crate::search::Searcher;
+use crate::session::Session;
+use crate::sessions_api;
 use crate::view::{AnalysisView, GameView, MoveView};
 
 /// Most simulations one request may ask for.
 pub const MAX_SIMULATIONS: u32 = 5_000;
 
-/// Shared by every request: the games in progress and the search.
+/// Shared by every request: the games and sessions in progress and the
+/// search.
 pub struct AppState {
     games: Mutex<HashMap<u64, Game>>,
+    sessions: Mutex<HashMap<String, Session>>,
     next_id: AtomicU64,
     next_seed: AtomicU64,
-    searcher: Box<dyn Searcher>,
+    pub(crate) searcher: Box<dyn Searcher>,
 }
 
 impl AppState {
@@ -32,6 +36,7 @@ impl AppState {
     pub fn new(searcher: Box<dyn Searcher>) -> Self {
         Self {
             games: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             next_seed: AtomicU64::new(1),
             searcher,
@@ -55,6 +60,15 @@ impl AppState {
 
     fn lock_games(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Game>> {
         self.games.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn lock_sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, Session>> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A seed no other deal or search of this server used.
+    pub(crate) fn fresh_seed(&self) -> u64 {
+        self.next_seed.fetch_add(1, Ordering::Relaxed) ^ clock_seed()
     }
 }
 
@@ -115,7 +129,7 @@ pub struct AiTurn {
     pub game: GameView,
 }
 
-/// The `/api` routes over `state`.
+/// The `/api` routes over `state`, sessions included.
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/games", post(create_game))
@@ -123,6 +137,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/games/{id}/moves", post(play_move))
         .route("/api/games/{id}/analysis", post(analyse))
         .route("/api/games/{id}/ai", post(ai_move))
+        .merge(sessions_api::routes())
         .with_state(state)
 }
 
@@ -131,9 +146,7 @@ async fn create_game(
     body: Option<Json<NewGame>>,
 ) -> Json<GameView> {
     let Json(request) = body.unwrap_or_default();
-    let seed = request
-        .seed
-        .unwrap_or_else(|| state.next_seed.fetch_add(1, Ordering::Relaxed) ^ clock_seed());
+    let seed = request.seed.unwrap_or_else(|| state.fresh_seed());
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     let game = Game::new(seed);
     let view = GameView::new(id, &game);
