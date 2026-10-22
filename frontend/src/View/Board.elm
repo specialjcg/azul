@@ -9,6 +9,8 @@ import View.Tile as Tile
 
 {-| Destinations are `Just` a line index or `Nothing` for the floor.
 `targets` may receive the tiles in hand, `hint` is the analysed move's.
+`finish` is `Just True` for the winner of a finished game, `Just False` for
+the loser.
 -}
 type alias Config msg =
     { name : String
@@ -16,6 +18,7 @@ type alias Config msg =
     , targets : List (Maybe Int)
     , hint : Maybe (Maybe Int)
     , onPlace : Maybe (Maybe Int -> msg)
+    , finish : Maybe Bool
     }
 
 
@@ -26,9 +29,21 @@ floorPenalties =
 
 view : Config msg -> Player -> Html msg
 view config player =
-    div [ classList [ ( "board", True ), ( "to-move", config.toMove ) ] ]
+    div
+        [ classList
+            [ ( "board", True )
+            , ( "to-move", config.toMove )
+            , ( "winner", config.finish == Just True )
+            , ( "loser", config.finish == Just False )
+            ]
+        ]
         [ div [ class "board-header" ]
-            [ h2 [] [ text config.name ]
+            [ if config.finish == Just True then
+                span [ class "crown", attribute "aria-hidden" "true" ] [ text "👑" ]
+
+              else
+                text ""
+            , h2 [] [ text config.name ]
             , if config.toMove then
                 span [ class "badge" ] [ text "au trait" ]
 
@@ -36,7 +51,6 @@ view config player =
                 text ""
             , span [ class "score" ] [ text (String.fromInt player.score ++ " pts") ]
             ]
-        , scoreTrack player.score
         , div [ class "board-body" ]
             [ div [ class "pattern" ]
                 [ div [ class "lines" ] (List.indexedMap (lineView config) player.lines)
@@ -48,27 +62,6 @@ view config player =
             , floorView config player.floor
             ]
         ]
-
-
-{-| The printed 0–99 track around a real board; past 99 the marker starts
-again from 0, as the 100-point tile does.
--}
-scoreTrack : Int -> Html msg
-scoreTrack score =
-    let
-        cell n =
-            div [ classList [ ( "track-cell", True ), ( "marker", n == modBy 100 score ) ] ]
-                [ text
-                    (if modBy 5 n == 0 then
-                        String.fromInt n
-
-                     else
-                        ""
-                    )
-                ]
-    in
-    div [ class "score-track", attribute "role" "img", attribute "aria-label" ("Piste de score : " ++ String.fromInt score ++ " points") ]
-        (List.map cell (List.range 0 99))
 
 
 destination : Config msg -> Maybe Int -> List (Html msg) -> Html msg

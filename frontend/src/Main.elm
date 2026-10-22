@@ -3,13 +3,14 @@ module Main exposing (main)
 import Api
 import Browser
 import Html exposing (Html, button, div, h1, header, label, main_, option, p, select, span, text)
-import Html.Attributes exposing (class, disabled, selected, value)
+import Html.Attributes exposing (attribute, class, disabled, selected, style, value)
 import Html.Events exposing (onClick, onInput)
 import Http
 import Types exposing (AiTurn, Analysis, Color, Game, Move, Selection)
 import View.Analysis
 import View.Board
 import View.Factories
+import View.Tile as Tile
 
 
 main : Program () Model Msg
@@ -259,6 +260,11 @@ gameView model game =
     main_ [ class "layout" ]
         [ div [ class "table" ]
             [ statusLine model game
+            , if game.over then
+                finale model game
+
+              else
+                text ""
             , View.Factories.view
                 { selection = model.selection
                 , hint = model.hint
@@ -393,11 +399,84 @@ boardView model game seat =
 
                     else
                         Nothing
+                , finish =
+                    if game.over then
+                        Maybe.map ((==) seat) game.winner
+
+                    else
+                        Nothing
                 }
                 player
 
         Nothing ->
             emptyBoard
+
+
+{-| End of game banner; tiles rain over the table when the human wins.
+-}
+finale : Model -> Game -> Html Msg
+finale model game =
+    let
+        scoreOf seat =
+            List.drop seat game.players |> List.head |> Maybe.map .score |> Maybe.withDefault 0
+
+        ( title, mood ) =
+            case game.winner of
+                Just seat ->
+                    if seat == model.humanSeat then
+                        ( "Victoire !", "won" )
+
+                    else
+                        ( "L'IA gagne", "lost" )
+
+                Nothing ->
+                    ( "Égalité", "draw" )
+    in
+    div [ class ("finale " ++ mood) ]
+        [ if mood == "won" then
+            div [ class "rain", attribute "aria-hidden" "true" ] (List.map rainTile (List.range 0 27))
+
+          else
+            text ""
+        , p [ class "finale-title" ] [ text title ]
+        , p [ class "finale-scores" ]
+            [ text
+                ("Toi "
+                    ++ String.fromInt (scoreOf model.humanSeat)
+                    ++ " – "
+                    ++ String.fromInt (scoreOf (1 - model.humanSeat))
+                    ++ " IA"
+                )
+            ]
+        , button [ class "action", onClick NewGame, disabled model.thinking ] [ text "Rejouer" ]
+        ]
+
+
+{-| One falling tile, spread and timed from its index so that the rain looks
+random without being so.
+-}
+rainTile : Int -> Html msg
+rainTile index =
+    let
+        colors =
+            [ Types.Blue, Types.Yellow, Types.Red, Types.Black, Types.White ]
+
+        color =
+            List.drop (modBy 5 index) colors |> List.head |> Maybe.withDefault Types.Blue
+
+        percent n =
+            String.fromInt n ++ "%"
+
+        seconds n =
+            String.fromFloat (toFloat n / 10) ++ "s"
+    in
+    Tile.tile
+        [ class "rain-tile"
+        , style "left" (percent (modBy 97 (index * 37 + 3)))
+        , style "animation-delay" (seconds (modBy 23 (index * 7)))
+        , style "animation-duration" (seconds (24 + modBy 13 (index * 5)))
+        ]
+        color
 
 
 capitalize : String -> String
