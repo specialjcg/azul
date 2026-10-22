@@ -7,7 +7,7 @@ on:
     inputs:
       model:
         description: Release holding the model (one .bpk asset)
-        default: model-gen10
+        default: model-gen11
       simulations:
         description: Simulations per AI move
         default: '200'

@@ -20,7 +20,7 @@ concurrency: deploy
 env:
   CARGO_TERM_COLOR: always
   SSH_TUNNEL_HOST: ${{ vars.SSH_TUNNEL_HOST }}
-  MODEL_RELEASE: ${{ vars.MODEL_RELEASE || 'model-gen10' }}
+  MODEL_RELEASE: ${{ vars.MODEL_RELEASE || 'model-gen11' }}
 
 jobs:
   deploy:
