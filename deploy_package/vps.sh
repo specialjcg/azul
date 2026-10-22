@@ -6,8 +6,11 @@
 #   retry <command>          reruns <command> until it succeeds, 15 times at most
 
 VPS_HOST=${VPS_HOST:-VPS-779132.ssh.vps1euro.fr}
+# The default sntrup761 key exchange never completes on the way to the VPS:
+# its bigger packet is lost, and the server closes the connection.
 SSH_OPTS=(-i ~/.ssh/id_deploy -o ConnectTimeout=15 -o ServerAliveInterval=5
-  -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new)
+  -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new
+  -o KexAlgorithms=curve25519-sha256)
 if [[ -n ${SSH_TUNNEL_HOST:-} ]]; then
   VPS_HOST=$SSH_TUNNEL_HOST
   SSH_OPTS+=(-o "ProxyCommand=cloudflared access ssh --hostname %h")
