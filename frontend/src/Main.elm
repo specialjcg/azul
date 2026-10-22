@@ -222,7 +222,7 @@ headerView : Model -> Html Msg
 headerView model =
     header [ class "header" ]
         [ h1 [] [ text "Azul" ]
-        , span [ class "muted" ] [ text "contre le réseau gen3 (PUCT)" ]
+        , span [ class "muted" ] [ text "contre le réseau gen4 (PUCT)" ]
         , div [ class "controls" ]
             [ label []
                 [ text "Simulations "

@@ -5,10 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 port="${1:-8080}"
-model="models/model-gen3.bpk"
+model="models/model-gen4.bpk"
 
 if [[ ! -f "$model" ]]; then
-    echo "Missing $model: scp gpu-ollama:~/azul-data/model-gen3.bpk models/" >&2
+    echo "Missing $model: scp gpu-ollama:~/azul-data/model-gen4.bpk models/" >&2
     exit 1
 fi
 
