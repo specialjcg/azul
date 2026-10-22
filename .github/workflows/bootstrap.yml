@@ -1,0 +1,33 @@
+name: Bootstrap VPS
+
+# Once, before the first deploy: runs deploy_package/install.sh on the VPS.
+# Rerunning it changes nothing already done.
+on:
+  workflow_dispatch:
+    inputs:
+      ssh_route:
+        description: Also route this hostname to the VPS's sshd through the tunnel (e.g. ssh-vps.eigenplay.com)
+        default: ''
+
+env:
+  SSH_TUNNEL_HOST: ${{ vars.SSH_TUNNEL_HOST }}
+  INSTALL_DIR: /tmp/azul-install
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/vps-access
+        with:
+          key: ${{ secrets.VPS_SSH_KEY }}
+          tunnel-host: ${{ vars.SSH_TUNNEL_HOST }}
+      - name: Install
+        env:
+          SSH_ROUTE: ${{ inputs.ssh_route }}
+        run: |
+          source deploy_package/vps.sh
+          retry vps "mkdir -p $INSTALL_DIR"
+          retry vps_copy deploy_package/install.sh deploy_package/azul.service \
+            deploy_package/nginx-azul.conf "$INSTALL_DIR/"
+          retry vps "SSH_ROUTE='$SSH_ROUTE' bash $INSTALL_DIR/install.sh && rm -rf $INSTALL_DIR"

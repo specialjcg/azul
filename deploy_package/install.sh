@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# install.sh, run as root on the VPS from the directory holding azul.service
+# and nginx-azul.conf: prepares azul.eigenplay.com. Rerunning it changes
+# nothing already done.
+#   1. system user azul, /opt/azul/{data,static};
+#   2. systemd unit, enabled (deploy.yml starts it with the binary);
+#   3. nginx site;
+#   4. route azul.eigenplay.com -> nginx in the locally managed cloudflared
+#      config, and its DNS record. With SSH_ROUTE=<hostname>, also routes
+#      <hostname> to the local sshd, for deploys through the tunnel.
+set -euo pipefail
+
+HOSTNAME=azul.eigenplay.com
+TUNNEL=${TUNNEL:-takeitasy}
+SSH_ROUTE=${SSH_ROUTE:-}
+cd "$(dirname "$0")"
+
+log() { echo "== $*"; }
+
+log "user and directories"
+id azul > /dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin azul
+mkdir -p /opt/azul/data /opt/azul/static
+chown -R azul:azul /opt/azul
+chmod 755 /opt/azul /opt/azul/static
+
+log "systemd unit"
+install -m 644 azul.service /etc/systemd/system/azul.service
+systemctl daemon-reload
+systemctl enable azul
+
+log "nginx site"
+install -m 644 nginx-azul.conf /etc/nginx/sites-available/azul
+ln -sf /etc/nginx/sites-available/azul /etc/nginx/sites-enabled/azul
+nginx -t
+systemctl reload nginx
+
+log "cloudflared route"
+config=$(systemctl cat cloudflared 2> /dev/null | grep -o -- '--config [^ ]*' | head -1 | cut -d' ' -f2 || true)
+for candidate in "$config" /etc/cloudflared/config.yml /root/.cloudflared/config.yml; do
+  [[ -n $candidate && -f $candidate ]] && config=$candidate && break
+done
+[[ -f $config ]] || { echo "no cloudflared config found" >&2; exit 1; }
+grep -q 'service: *http_status:404' "$config" ||
+  { echo "no catch-all rule in $config" >&2; exit 1; }
+
+# Adds <hostname> -> <service> before the catch-all rule, unless present.
+add_route() {
+  local hostname=$1 service=$2
+  grep -q "hostname: *$hostname\$" "$config" && return
+  awk -v hostname="$hostname" -v service="$service" '
+    /service: *http_status:404/ && !done {
+      match($0, /^ */)
+      pad = substr($0, 1, RLENGTH)
+      print pad "- hostname: " hostname
+      print pad "  service: " service
+      done = 1
+    }
+    { print }' "$config" > "$config.new"
+  mv "$config.new" "$config"
+  routes_changed=1
+}
+
+routes_changed=
+[[ -f $config.before-azul ]] || cp "$config" "$config.before-azul"
+add_route "$HOSTNAME" http://127.0.0.1:80
+[[ -z $SSH_ROUTE ]] || add_route "$SSH_ROUTE" ssh://localhost:22
+if [[ -n $routes_changed ]]; then
+  if ! cloudflared tunnel --config "$config" ingress validate; then
+    cp "$config.before-azul" "$config"
+    echo "invalid cloudflared config, restored" >&2
+    exit 1
+  fi
+  # Every site of the tunnel blinks for a few seconds.
+  systemctl restart cloudflared
+fi
+
+log "DNS records"
+for hostname in "$HOSTNAME" $SSH_ROUTE; do
+  cloudflared tunnel route dns "$TUNNEL" "$hostname" ||
+    echo "add a proxied CNAME $hostname -> <tunnel id>.cfargotunnel.com in Cloudflare" >&2
+done
+
+log "done; deploy.yml installs the binary, the model and the front"

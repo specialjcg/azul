@@ -1,0 +1,24 @@
+name: VPS access
+description: Installs the deploy key, and cloudflared when SSH goes through the tunnel.
+inputs:
+  key:
+    description: Private SSH key of root on the VPS
+    required: true
+  tunnel-host:
+    description: Tunnel hostname routed to the VPS's sshd; the port 9999 gateway when empty
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        KEY: ${{ inputs.key }}
+      run: |
+        mkdir -p ~/.ssh
+        printf '%s\n' "$KEY" > ~/.ssh/id_deploy
+        chmod 600 ~/.ssh/id_deploy
+    - if: inputs.tunnel-host != ''
+      shell: bash
+      run: |
+        curl -fsSL -o cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+        sudo dpkg -i cloudflared.deb

@@ -1,0 +1,47 @@
+[Unit]
+Description=Azul - play against the network
+After=network.target
+
+[Service]
+Type=simple
+User=azul
+Group=azul
+WorkingDirectory=/opt/azul
+ExecStart=/opt/azul/azul-server /opt/azul/data/model.bpk 3002 /opt/azul/static
+Restart=always
+RestartSec=5
+Environment=RUST_LOG=info
+
+# The VPS has 1 vCPU and 1 GB shared with the other games: searches yield.
+CPUWeight=50
+MemoryMax=300M
+
+# Sandbox, as hortus.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+LimitNOFILE=65536
+LimitNPROC=512
+
+[Install]
+WantedBy=multi-user.target
