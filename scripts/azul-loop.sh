@@ -21,6 +21,8 @@ GPUS=(${GPUS:-0 1 2})
 GAMES=${GAMES:-20000}
 ITERATIONS=${ITERATIONS:-200}
 SELFPLAY_PRECISION=${SELFPLAY_PRECISION:-half}
+# Extra self-play options, e.g. "--fast 50 --full-fraction 0.25".
+SELFPLAY_OPTIONS=${SELFPLAY_OPTIONS:-}
 WINDOW=${WINDOW:-2}
 EXTRA_DATA=${EXTRA_DATA:-faience}
 EPOCHS=${EPOCHS:-10}
@@ -60,7 +62,7 @@ selfplay_part() {
   rm -rf "$dir" && mkdir -p "$dir"
   wait_gpus "${GPUS[index]}"
   CUDA_VISIBLE_DEVICES=${GPUS[index]} "$BIN/azul-selfplay" "$PER_PART" "$ITERATIONS" "$dir" \
-    $((k * 1000000 + index * PER_PART)) "model-gen$best.bpk" $SELFPLAY_PRECISION \
+    $((k * 1000000 + index * PER_PART)) "model-gen$best.bpk" $SELFPLAY_PRECISION $SELFPLAY_OPTIONS \
     > "selfplay-gen$k-$index.log" 2>&1
   touch "$dir/.done"
 }

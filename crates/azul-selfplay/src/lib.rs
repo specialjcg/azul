@@ -1,6 +1,7 @@
 //! Self-play: the search plays both sides and every position becomes a
 //! training sample (search visit shares as policy, the final result mixed
-//! with the search's own estimate as value).
+//! with the search's own estimate as value). With a [`PlayoutCap`], only
+//! the moves given a full search become samples.
 
 use std::ops::Range;
 
@@ -14,14 +15,32 @@ use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 
 /// Self-play settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SelfPlayConfig {
     /// Simulations per move.
     pub iterations: u32,
     /// Opening moves drawn in proportion to visits, for variety; later moves
     /// take the most visited one.
     pub sampled_moves: u32,
+    /// Fast searches between the full ones, if any.
+    pub playout_cap: Option<PlayoutCap>,
 }
+
+/// Playout cap randomization: each move gets a full search with
+/// probability `full_fraction`, otherwise a fast one without root noise
+/// that only picks the move. More games for the same budget, and policy
+/// targets from full searches only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayoutCap {
+    /// Simulations of a fast search.
+    pub fast_iterations: u32,
+    /// Share of moves searched fully, from 0 to 1.
+    pub full_fraction: f32,
+}
+
+/// Mixed into the game's seed for the draws of [`PlayoutCap`], so that they
+/// do not follow the move choices.
+const CAP_SEED_SALT: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// Plays one game against itself and returns one sample per move.
 #[must_use]
@@ -32,7 +51,7 @@ pub fn play_game(config: SelfPlayConfig, seed: u64) -> Vec<Sample> {
         iterations: config.iterations,
         ..SearchConfig::default()
     };
-    let mut game = SelfPlayGame::new(search, config.sampled_moves, seed);
+    let mut game = SelfPlayGame::new(search, config.playout_cap, config.sampled_moves, seed);
     while let Some(request) = game.request() {
         let evaluation = evaluator.evaluate(request.game, &request.moves);
         game.resolve(&evaluation);
@@ -43,8 +62,10 @@ pub fn play_game(config: SelfPlayConfig, seed: u64) -> Vec<Sample> {
 /// Settings of [`play_concurrently`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ConcurrentConfig {
-    /// Search run before every move.
+    /// Full search run before every move.
     pub search: SearchConfig,
+    /// Fast searches between the full ones, if any.
+    pub playout_cap: Option<PlayoutCap>,
     /// Opening moves drawn in proportion to visits.
     pub sampled_moves: u32,
     /// Games in progress at once, hence the largest batch of leaves.
@@ -63,7 +84,12 @@ pub fn play_concurrently(
     let start = |seed| {
         (
             seed,
-            SelfPlayGame::new(config.search, config.sampled_moves, seed),
+            SelfPlayGame::new(
+                config.search,
+                config.playout_cap,
+                config.sampled_moves,
+                seed,
+            ),
         )
     };
     let mut running: Vec<(u64, SelfPlayGame)> =
@@ -101,29 +127,45 @@ type Visited = (Position, [f32; MOVE_SLOTS], PlayerId, f32);
 #[derive(Debug, Clone)]
 pub struct SelfPlayGame {
     search: SearchConfig,
+    playout_cap: Option<PlayoutCap>,
     sampled_moves: u32,
     game: Game,
     chooser: ChaCha8Rng,
+    /// Draws full or fast searches.
+    capper: ChaCha8Rng,
     /// Search of the current position, `None` once the game is over.
     session: Option<SearchSession>,
+    /// Whether the current search is a full one.
+    full_search: bool,
+    moves_played: u32,
     visited: Vec<Visited>,
 }
 
 impl SelfPlayGame {
-    /// Game of `seed`, searched with `search`; the first `sampled_moves`
-    /// moves are drawn in proportion to visits.
+    /// Game of `seed`, searched with `search`, or now and then with the
+    /// fast search of `playout_cap`; the first `sampled_moves` moves are
+    /// drawn in proportion to visits.
     #[must_use]
-    pub fn new(search: SearchConfig, sampled_moves: u32, seed: u64) -> Self {
-        let game = Game::new(seed);
-        let session = SearchSession::new(search, game.clone(), ChaCha8Rng::seed_from_u64(seed));
-        Self {
+    pub fn new(
+        search: SearchConfig,
+        playout_cap: Option<PlayoutCap>,
+        sampled_moves: u32,
+        seed: u64,
+    ) -> Self {
+        let mut self_play = Self {
             search,
+            playout_cap,
             sampled_moves,
-            game,
+            game: Game::new(seed),
             chooser: ChaCha8Rng::seed_from_u64(seed),
-            session: Some(session),
+            capper: ChaCha8Rng::seed_from_u64(seed ^ CAP_SEED_SALT),
+            session: None,
+            full_search: true,
+            moves_played: 0,
             visited: Vec::new(),
-        }
+        };
+        self_play.start_search(ChaCha8Rng::seed_from_u64(seed));
+        self_play
     }
 
     /// Next leaf to evaluate, playing every move whose search is complete;
@@ -173,7 +215,7 @@ impl SelfPlayGame {
     fn play_searched_move(&mut self) {
         let session = self.session.take().expect("a search is running");
         let report = session.report();
-        let chosen = if (self.visited.len() as u64) < u64::from(self.sampled_moves) {
+        let chosen = if self.moves_played < self.sampled_moves {
             sample_by_visits(&report, &mut self.chooser)
         } else {
             report.best_move()
@@ -181,19 +223,34 @@ impl SelfPlayGame {
         let Some(chosen) = chosen else {
             return;
         };
-        let mover = self.game.current_player();
-        self.visited.push((
-            encode(&self.game),
-            visit_shares(&report),
-            mover,
-            report.value() as f32,
-        ));
+        if self.full_search {
+            self.visited.push((
+                encode(&self.game),
+                visit_shares(&report),
+                self.game.current_player(),
+                report.value() as f32,
+            ));
+        }
         self.game.play(chosen).expect("search returns legal moves");
-        self.session = Some(SearchSession::new(
-            self.search,
-            self.game.clone(),
-            session.into_rng(),
-        ));
+        self.moves_played += 1;
+        self.start_search(session.into_rng());
+    }
+
+    /// Starts the search of the current position, full or fast as drawn.
+    fn start_search(&mut self, rng: ChaCha8Rng) {
+        let fast = self
+            .playout_cap
+            .filter(|cap| unit_draw(&mut self.capper) >= cap.full_fraction);
+        self.full_search = fast.is_none();
+        let search = match fast {
+            Some(cap) => SearchConfig {
+                iterations: cap.fast_iterations,
+                root_noise: None,
+                ..self.search
+            },
+            None => self.search,
+        };
+        self.session = Some(SearchSession::new(search, self.game.clone(), rng));
     }
 }
 
@@ -203,6 +260,11 @@ impl SelfPlayGame {
 #[must_use]
 pub fn value_target(result: f32, searched: f32) -> f32 {
     f32::midpoint(result, searched)
+}
+
+/// Uniform draw in `[0, 1)`.
+fn unit_draw(rng: &mut ChaCha8Rng) -> f32 {
+    (rng.next_u32() >> 8) as f32 / (1 << 24) as f32
 }
 
 /// Share of root visits per move slot.
@@ -243,6 +305,7 @@ mod tests {
     const CONFIG: SelfPlayConfig = SelfPlayConfig {
         iterations: 30,
         sampled_moves: 4,
+        playout_cap: None,
     };
 
     #[test]
@@ -309,6 +372,7 @@ mod tests {
             selection: azul_mcts::Selection::Puct,
             root_noise: None,
         },
+        playout_cap: None,
         sampled_moves: 4,
         concurrency: 3,
     };
@@ -322,12 +386,63 @@ mod tests {
         }
     }
 
-    fn alone(seed: u64) -> Vec<Sample> {
-        let mut game = SelfPlayGame::new(CONCURRENT.search, CONCURRENT.sampled_moves, seed);
+    /// Finished game of `seed` and the leaves it asked for.
+    fn finished(playout_cap: Option<PlayoutCap>, seed: u64) -> (SelfPlayGame, usize) {
+        let mut game = SelfPlayGame::new(
+            CONCURRENT.search,
+            playout_cap,
+            CONCURRENT.sampled_moves,
+            seed,
+        );
+        let mut requests = 0;
         while let Some(request) = game.request() {
+            requests += 1;
             game.resolve(&judge(&request));
         }
-        game.into_samples()
+        (game, requests)
+    }
+
+    fn alone(seed: u64) -> Vec<Sample> {
+        finished(None, seed).0.into_samples()
+    }
+
+    const fn cap(full_fraction: f32) -> Option<PlayoutCap> {
+        Some(PlayoutCap {
+            fast_iterations: 3,
+            full_fraction,
+        })
+    }
+
+    #[test]
+    fn full_searches_follow_the_full_fraction() {
+        let (moves, samples) = (0..20).fold((0, 0), |(moves, samples), seed| {
+            let (game, _) = finished(cap(0.25), seed);
+            (moves + game.moves_played, samples + game.visited.len())
+        });
+
+        let share = samples as f32 / moves as f32;
+        assert!((0.18..0.32).contains(&share), "full share {share}");
+    }
+
+    #[test]
+    fn only_full_searches_become_samples() {
+        let (game, _) = finished(cap(0.0), 5);
+
+        assert!(game.moves_played > 0);
+        assert!(game.into_samples().is_empty());
+    }
+
+    #[test]
+    fn fast_searches_ask_for_fewer_leaves() {
+        let (game, requests) = finished(cap(0.0), 6);
+
+        // One more request per move for the root priors.
+        assert!(requests <= game.moves_played as usize * (3 + 1));
+    }
+
+    #[test]
+    fn always_full_searches_play_as_without_a_cap() {
+        assert_eq!(finished(cap(1.0), 7).0.into_samples(), alone(7));
     }
 
     fn concurrently(seeds: std::ops::Range<u64>) -> (Vec<(u64, Vec<Sample>)>, usize) {

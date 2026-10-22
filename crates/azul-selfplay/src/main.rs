@@ -1,7 +1,13 @@
-//! `azul-selfplay <games> <iterations> <output-dir> [first-seed [model-file [half]]]`
+//! `azul-selfplay <games> <iterations> <output-dir> [first-seed [model-file [half]]]
+//! [--fast <iterations> --full-fraction <share>]`
 //!
 //! Plays games and writes shards of samples to `<output-dir>`. Game `n` uses
 //! seed `first-seed + n`, so runs with distinct seed ranges can be merged.
+//!
+//! With `--fast`, each move gets the full search of `<iterations>` with
+//! probability `--full-fraction` (0.25 by default), otherwise a fast search
+//! that only picks the move; only full searches become samples. Without it,
+//! every move gets the full search.
 //!
 //! Without a model, every core searches with playouts. With one, the network
 //! guides the search: many games run at once and their leaves are evaluated
@@ -19,10 +25,12 @@ use azul_encoding::Sample;
 use azul_encoding::write_samples;
 use azul_mcts::{RootNoise, SearchConfig};
 use azul_nn::{ModelConfig, NetworkEvaluator, default_device};
-use azul_selfplay::{ConcurrentConfig, SelfPlayConfig, play_concurrently, play_game};
+use azul_selfplay::{ConcurrentConfig, PlayoutCap, SelfPlayConfig, play_concurrently, play_game};
 
 const GAMES_PER_SHARD: u64 = 50;
 const SAMPLED_MOVES: u32 = 8;
+/// Share of moves searched fully with `--fast` alone.
+const DEFAULT_FULL_FRACTION: f32 = 0.25;
 /// Games in progress at once with a network, hence its batch size.
 const NETWORK_CONCURRENCY: usize = 256;
 
@@ -74,6 +82,7 @@ fn run_network(arguments: &Arguments, model: &Path) -> Result<()> {
             root_noise: Some(RootNoise::ALPHA_ZERO),
             ..SearchConfig::puct(arguments.config.iterations)
         },
+        playout_cap: arguments.config.playout_cap,
         sampled_moves: arguments.config.sampled_moves,
         concurrency: NETWORK_CONCURRENCY,
     };
@@ -128,12 +137,14 @@ impl PendingShard {
     }
 }
 
-const USAGE: &str =
-    "usage: azul-selfplay <games> <iterations> <output-dir> [first-seed [model-file [half]]]";
+const USAGE: &str = "usage: azul-selfplay <games> <iterations> <output-dir> \
+    [first-seed [model-file [half]]] [--fast <iterations> --full-fraction <share>]";
 
 fn parse_arguments() -> Result<Arguments> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [games, iterations, output, optional @ ..] = arguments.as_slice() else {
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    let split = all.iter().position(|argument| argument.starts_with("--"));
+    let (arguments, options) = all.split_at(split.unwrap_or(all.len()));
+    let [games, iterations, output, optional @ ..] = arguments else {
         bail!(USAGE);
     };
     let (first_seed, model, half_precision) = match optional {
@@ -152,6 +163,7 @@ fn parse_arguments() -> Result<Arguments> {
                 .parse()
                 .context("iterations must be a positive integer")?,
             sampled_moves: SAMPLED_MOVES,
+            playout_cap: parse_playout_cap(options)?,
         },
         output: PathBuf::from(output),
         first_seed: first_seed
@@ -160,6 +172,38 @@ fn parse_arguments() -> Result<Arguments> {
         model,
         half_precision,
     })
+}
+
+/// `--fast <iterations>` and `--full-fraction <share>`, in any order.
+fn parse_playout_cap(mut options: &[String]) -> Result<Option<PlayoutCap>> {
+    let (mut fast_iterations, mut full_fraction) = (None, None);
+    while let [option, value, rest @ ..] = options {
+        options = rest;
+        match option.as_str() {
+            "--fast" => {
+                fast_iterations = Some(value.parse().context("--fast takes a simulation count")?);
+            }
+            "--full-fraction" => {
+                let share: f32 = value.parse().context("--full-fraction takes a share")?;
+                if !(0.0..=1.0).contains(&share) {
+                    bail!("--full-fraction must be between 0 and 1");
+                }
+                full_fraction = Some(share);
+            }
+            _ => bail!(USAGE),
+        }
+    }
+    if !options.is_empty() {
+        bail!(USAGE);
+    }
+    match (fast_iterations, full_fraction) {
+        (Some(fast_iterations), share) => Ok(Some(PlayoutCap {
+            fast_iterations,
+            full_fraction: share.unwrap_or(DEFAULT_FULL_FRACTION),
+        })),
+        (None, Some(_)) => bail!("--full-fraction needs --fast"),
+        (None, None) => Ok(None),
+    }
 }
 
 fn run_worker(arguments: &Arguments, next_shard: &AtomicU64, shard_count: u64) -> Result<()> {
