@@ -1,4 +1,4 @@
-module Api exposing (aiMove, analyse, errorMessage, newGame, playMove)
+module Api exposing (aiMove, analyse, errorMessage, lostGameMessage, newGame, playMove)
 
 import Decoders
 import Encoders
@@ -48,6 +48,13 @@ analyse game simulations toMsg =
         }
 
 
+{-| The server keeps games in memory only, so a restart forgets them.
+-}
+lostGameMessage : String
+lostGameMessage =
+    "Partie introuvable : le serveur a redémarré. Lance une nouvelle partie."
+
+
 errorMessage : Http.Error -> String
 errorMessage error =
     case error of
@@ -59,6 +66,9 @@ errorMessage error =
 
         Http.NetworkError ->
             "Serveur injoignable : azul-server tourne-t-il ?"
+
+        Http.BadStatus 404 ->
+            lostGameMessage
 
         Http.BadStatus status ->
             "Erreur du serveur (" ++ String.fromInt status ++ ")."

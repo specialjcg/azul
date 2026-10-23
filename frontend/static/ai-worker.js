@@ -16,7 +16,10 @@ async function download(url) {
 
 self.onmessage = async ({ data: request }) => {
   try {
-    const position = await download(`/api/games/${request.game}/position`);
+    const position = await fetch(`/api/games/${request.game}/position`);
+    // The server keeps games in memory only, so a restart forgets them.
+    if (position.status === 404) throw new Error("partie introuvable, le serveur a redémarré. Lance une nouvelle partie.");
+    if (!position.ok) throw new Error(`position: ${position.status}`);
     const seed = BigInt(crypto.getRandomValues(new Uint32Array(1))[0]);
     const analysis = (await ai).analyse(await position.text(), request.simulations, seed);
     self.postMessage({ request, analysis: JSON.parse(analysis) });
