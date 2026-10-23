@@ -20,6 +20,9 @@ BIN=${BIN:-$HOME/azul/target/release}
 GPUS=(${GPUS:-0 1 2})
 GAMES=${GAMES:-20000}
 ITERATIONS=${ITERATIONS:-200}
+# Simulations per move in the arena, kept apart so that generations stay
+# comparable when self-play searches deeper.
+ARENA_ITERATIONS=${ARENA_ITERATIONS:-$ITERATIONS}
 SELFPLAY_PRECISION=${SELFPLAY_PRECISION:-half}
 # Extra self-play options, e.g. "--fast 50 --full-fraction 0.25".
 SELFPLAY_OPTIONS=${SELFPLAY_OPTIONS:-}
@@ -117,7 +120,7 @@ arena() {
   [[ -f gen$k/.arena.done ]] && return
   wait_gpus "${GPUS[0]}"
   CUDA_VISIBLE_DEVICES=${GPUS[0]} "$BIN/azul-arena" "$ARENA_GAMES" \
-    "puct:$ITERATIONS:model-gen$k.bpk" "puct:$ITERATIONS:model-gen$best.bpk" --sprt "$SPRT" --half \
+    "puct:$ARENA_ITERATIONS:model-gen$k.bpk" "puct:$ARENA_ITERATIONS:model-gen$best.bpk" --sprt "$SPRT" --half \
     > "arena-gen$k-gen$best.log" 2>&1
   touch "gen$k/.arena.done"
 }
