@@ -1,10 +1,12 @@
-//! HTTP server for the Azul front: a JSON API over games and network
-//! sessions in memory, and the built front as static files.
+//! HTTP server for the Azul front: a JSON API over games, kept on disk when
+//! given a store, and network sessions in memory, and the built front as
+//! static files.
 
 mod api;
 mod search;
 mod session;
 mod sessions_api;
+mod store;
 mod view;
 
 use std::path::Path;
@@ -21,6 +23,7 @@ pub use session::{
 pub use sessions_api::{
     DEFAULT_SIMULATIONS, NewSession, SEAT_TOKEN_HEADER, SeatGrant, SessionApiError,
 };
+pub use store::{GameStore, MAX_AGE};
 pub use view::{
     AnalysisView, CellView, ColorView, FloorView, GameView, LineView, MoveAnalysis, MoveView,
     OutOfBoard, PlayerView,

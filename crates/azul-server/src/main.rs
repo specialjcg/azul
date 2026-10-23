@@ -1,14 +1,15 @@
 //! `azul-server <model> [port] [static dir]`: plays against the network on
 //! `http://localhost:<port>` (8080 and `frontend/dist` by default). The
 //! `AZUL_MAX_SIMULATIONS` variable lowers the simulations one request may ask
-//! for, for small machines. Browsers download the network from `/api/model`
+//! for, for small machines; `AZUL_GAMES_DIR` names a directory to keep games
+//! in, so that they survive a restart. Browsers download the network from `/api/model`
 //! to search on their own.
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use azul_nn::{ModelConfig, NetworkEvaluator, default_device};
-use azul_server::{AppState, MAX_SIMULATIONS, PuctSearcher, app};
+use azul_server::{AppState, GameStore, MAX_SIMULATIONS, PuctSearcher, app};
 
 const DEFAULT_PORT: u16 = 8080;
 const DEFAULT_STATIC_DIR: &str = "frontend/dist";
@@ -44,9 +45,15 @@ async fn main() -> Result<()> {
         std::fs::read(&model).with_context(|| format!("cannot read {}", model.display()))?;
     let evaluator =
         NetworkEvaluator::from_bytes(weights.clone(), ModelConfig::default(), default_device())?;
-    let state = AppState::new(Box::new(PuctSearcher::new(evaluator)))
+    let mut state = AppState::new(Box::new(PuctSearcher::new(evaluator)))
         .with_max_simulations(max_simulations)
         .with_weights(weights);
+    if let Some(dir) = std::env::var_os("AZUL_GAMES_DIR") {
+        let dir = PathBuf::from(dir);
+        let store =
+            GameStore::open(&dir).with_context(|| format!("cannot open {}", dir.display()))?;
+        state = state.with_store(store);
+    }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .with_context(|| format!("cannot listen on port {port}"))?;

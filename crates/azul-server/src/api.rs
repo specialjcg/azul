@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::search::Searcher;
 use crate::session::Session;
 use crate::sessions_api;
+use crate::store::GameStore;
 use crate::view::{AnalysisView, GameView, MoveView};
 
 /// Most simulations one request may ask for, unless the state sets another
@@ -31,6 +32,7 @@ pub struct AppState {
     next_seed: AtomicU64,
     max_simulations: u32,
     weights: Option<Bytes>,
+    store: Option<GameStore>,
     pub(crate) searcher: Box<dyn Searcher>,
 }
 
@@ -45,6 +47,7 @@ impl AppState {
             next_seed: AtomicU64::new(1),
             max_simulations: MAX_SIMULATIONS,
             weights: None,
+            store: None,
             searcher,
         }
     }
@@ -68,6 +71,23 @@ impl AppState {
         }
     }
 
+    /// The same state, keeping its games in `store` and resuming those
+    /// already there.
+    #[must_use]
+    pub fn with_store(self, store: GameStore) -> Self {
+        let mut games = store.load();
+        for game in games.values_mut() {
+            game.reseed(self.fresh_seed());
+        }
+        let next_id = games.keys().max().map_or(1, |last| last + 1);
+        Self {
+            games: Mutex::new(games),
+            next_id: AtomicU64::new(next_id),
+            store: Some(store),
+            ..self
+        }
+    }
+
     /// Most simulations one request may ask for.
     pub(crate) fn max_simulations(&self) -> u32 {
         self.max_simulations
@@ -85,7 +105,18 @@ impl AppState {
         let mut games = self.lock_games();
         let game = games.get_mut(&id).ok_or(ApiError::UnknownGame)?;
         game.play(chosen).map_err(|_| ApiError::IllegalMove)?;
+        self.keep(id, game);
         Ok(GameView::new(id, game))
+    }
+
+    /// Stores `game` if the state has a store; a failure only loses the game
+    /// on the next restart, so it is reported, not returned.
+    fn keep(&self, id: u64, game: &Game) {
+        if let Some(store) = &self.store
+            && let Err(error) = store.save(id, game)
+        {
+            eprintln!("cannot store game {id}: {error}");
+        }
     }
 
     fn lock_games(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Game>> {
@@ -196,7 +227,9 @@ async fn create_game(
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     let game = Game::new(seed);
     let view = GameView::new(id, &game);
-    state.lock_games().insert(id, game);
+    let mut games = state.lock_games();
+    state.keep(id, &game);
+    games.insert(id, game);
     Json(view)
 }
 
@@ -350,6 +383,34 @@ mod tests {
 
         assert_eq!(status, StatusCode::OK);
         assert_eq!(position, expected);
+    }
+
+    #[tokio::test]
+    async fn games_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("azul-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let start = || {
+            let store = GameStore::open(&dir).expect("temporary directory");
+            router(Arc::new(
+                AppState::new(Box::new(PuctSearcher::new(Playout::random(0)))).with_store(store),
+            ))
+        };
+        let before = start();
+        let (_, created) = call(&before, "POST", "/api/games", json!({"seed": 3})).await;
+        let ai = format!("/api/games/{}/ai", created["id"]);
+        let (_, turn) = call(&before, "POST", &ai, json!({"simulations": 1})).await;
+
+        let after = start();
+        let uri = format!("/api/games/{}", created["id"]);
+        let (status, fetched) = call(&after, "GET", &uri, Value::Null).await;
+        let (_, next) = call(&after, "POST", "/api/games", json!({"seed": 4})).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fetched, turn["game"]);
+        assert_eq!(
+            next["id"],
+            json!(created["id"].as_u64().expect("an id") + 1)
+        );
     }
 
     #[tokio::test]
