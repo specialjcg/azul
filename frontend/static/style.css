@@ -57,6 +57,8 @@ button:disabled { cursor: default; }
 .layout { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
 .table { flex: 999 1 820px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .status { align-self: flex-start; display: flex; gap: 12px; align-items: center; padding: 8px 14px; border-radius: 999px; background: var(--paper-glass); }
+.replay { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.replay button { min-width: 44px; }
 .round { font-family: Marcellus, serif; color: var(--azure); }
 .boards { display: flex; flex-wrap: wrap; gap: 18px; }
 
