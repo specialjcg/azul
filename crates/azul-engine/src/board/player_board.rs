@@ -4,6 +4,7 @@ use crate::{Color, Row, Score, TileCounts};
 
 /// Everything a single player owns: pattern lines, wall, floor and score.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlayerBoard {
     pattern_lines: PatternLines,
     wall: Wall,

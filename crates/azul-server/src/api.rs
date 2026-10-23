@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -29,6 +30,7 @@ pub struct AppState {
     next_id: AtomicU64,
     next_seed: AtomicU64,
     max_simulations: u32,
+    weights: Option<Bytes>,
     pub(crate) searcher: Box<dyn Searcher>,
 }
 
@@ -42,6 +44,7 @@ impl AppState {
             next_id: AtomicU64::new(1),
             next_seed: AtomicU64::new(1),
             max_simulations: MAX_SIMULATIONS,
+            weights: None,
             searcher,
         }
     }
@@ -51,6 +54,16 @@ impl AppState {
     pub fn with_max_simulations(self, max: u32) -> Self {
         Self {
             max_simulations: max,
+            ..self
+        }
+    }
+
+    /// The same state, handing `weights` (a `.bpk` file) to browsers that
+    /// run the AI themselves.
+    #[must_use]
+    pub fn with_weights(self, weights: Vec<u8>) -> Self {
+        Self {
+            weights: Some(Bytes::from(weights)),
             ..self
         }
     }
@@ -104,6 +117,9 @@ pub enum ApiError {
     /// Simulations outside `1..=<limit>`.
     #[error("simulations must be between 1 and {0}")]
     BadSimulations(u32),
+    /// The server has no weights to hand out.
+    #[error("no network weights")]
+    NoWeights,
     /// The search thread failed.
     #[error("search failed")]
     SearchFailed,
@@ -112,7 +128,7 @@ pub enum ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = match self {
-            Self::UnknownGame => StatusCode::NOT_FOUND,
+            Self::UnknownGame | Self::NoWeights => StatusCode::NOT_FOUND,
             Self::IllegalMove | Self::GameOver => StatusCode::CONFLICT,
             Self::BadSimulations(_) => StatusCode::BAD_REQUEST,
             Self::SearchFailed => StatusCode::INTERNAL_SERVER_ERROR,
@@ -150,13 +166,25 @@ pub struct AiTurn {
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok" }))
+        .route("/api/model", get(show_weights))
         .route("/api/games", post(create_game))
         .route("/api/games/{id}", get(show_game))
+        .route("/api/games/{id}/position", get(show_position))
         .route("/api/games/{id}/moves", post(play_move))
         .route("/api/games/{id}/analysis", post(analyse))
         .route("/api/games/{id}/ai", post(ai_move))
         .merge(sessions_api::routes())
         .with_state(state)
+}
+
+/// The weights the server searches with, for the AI in the browser.
+async fn show_weights(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
+    let weights = state.weights.clone().ok_or(ApiError::NoWeights)?;
+    Ok((
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        weights,
+    )
+        .into_response())
 }
 
 async fn create_game(
@@ -177,6 +205,15 @@ async fn show_game(
     Path(id): Path<u64>,
 ) -> Result<Json<GameView>, ApiError> {
     Ok(Json(GameView::new(id, &state.game(id)?)))
+}
+
+/// The engine position, for an AI running in the browser; it carries no
+/// generator, so it does not reveal the coming draws.
+async fn show_position(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<u64>,
+) -> Result<Json<Game>, ApiError> {
+    Ok(Json(state.game(id)?))
 }
 
 async fn play_move(
@@ -297,6 +334,59 @@ mod tests {
 
         assert_eq!(status, StatusCode::OK);
         assert_eq!(fetched, created);
+    }
+
+    #[tokio::test]
+    async fn position_is_the_engine_game() {
+        let app = app();
+        let (_, created) = call(&app, "POST", "/api/games", json!({"seed": 3})).await;
+
+        let uri = format!("/api/games/{}/position", created["id"]);
+        let (status, position) = call(&app, "GET", &uri, Value::Null).await;
+        let mut position: Game = serde_json::from_value(position).expect("a game");
+        let mut expected = Game::new(3);
+        position.reseed(1);
+        expected.reseed(1);
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(position, expected);
+    }
+
+    #[tokio::test]
+    async fn weights_are_handed_out_when_given() {
+        let state = AppState::new(Box::new(PuctSearcher::new(Playout::random(0))));
+        let without = router(Arc::new(state));
+        let state = AppState::new(Box::new(PuctSearcher::new(Playout::random(0))));
+        let with = router(Arc::new(state.with_weights(vec![1, 2, 3])));
+
+        let missing = without
+            .oneshot(
+                Request::get("/api/model")
+                    .body(Body::empty())
+                    .expect("valid request"),
+            )
+            .await
+            .expect("routes answer");
+        let given = with
+            .oneshot(
+                Request::get("/api/model")
+                    .body(Body::empty())
+                    .expect("valid request"),
+            )
+            .await
+            .expect("routes answer");
+
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            given
+                .into_body()
+                .collect()
+                .await
+                .expect("a body")
+                .to_bytes()
+                .as_ref(),
+            [1, 2, 3]
+        );
     }
 
     #[tokio::test]

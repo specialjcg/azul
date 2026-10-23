@@ -447,6 +447,8 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "rand_chacha 0.10.0",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -511,6 +513,20 @@ dependencies = [
  "tokio",
  "tower",
  "tower-http",
+]
+
+[[package]]
+name = "azul-wasm"
+version = "0.1.0"
+dependencies = [
+ "azul-engine",
+ "azul-mcts",
+ "azul-nn",
+ "azul-server",
+ "getrandom 0.4.3",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

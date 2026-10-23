@@ -29,6 +29,8 @@ jobs:
       - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
         run: cargo build --release -p azul-server
@@ -40,11 +42,16 @@ jobs:
         working-directory: frontend
         run: |
           npx --yes elm@latest-0.19.1 make src/Main.elm --optimize --output=dist/elm.js
+          # The AI the browser runs; the wasm file is found next to its glue.
+          npx --yes wasm-pack@0.13.1 build ../crates/azul-wasm --release --target web \
+            --no-pack --out-dir "$PWD/dist/pkg-${GITHUB_SHA}"
           cp static/style.css dist/
           # Cloudflare caches by extension: a new name per commit.
           sed -e "s|\"elm\\.js\"|\"elm.js?v=${GITHUB_SHA}\"|" \
               -e "s|\"style\\.css\"|\"style.css?v=${GITHUB_SHA}\"|" \
+              -e "s|\"ai-worker\\.js\"|\"ai-worker.js?v=${GITHUB_SHA}\"|" \
               static/index.html > dist/index.html
+          sed -e "s|\"\\./pkg/|\"./pkg-${GITHUB_SHA}/|" static/ai-worker.js > dist/ai-worker.js
           tar czf ../static.tgz -C dist .
 
       - name: Download model

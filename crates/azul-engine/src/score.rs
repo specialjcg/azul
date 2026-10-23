@@ -1,5 +1,6 @@
 /// A player's score. Never negative: penalties stop at zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Score(u16);
 
 impl Score {

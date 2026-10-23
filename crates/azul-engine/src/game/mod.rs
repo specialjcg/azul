@@ -17,6 +17,7 @@ use table::Table;
 
 /// One of the two players.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PlayerId {
     /// The player who starts the game.
     First,
@@ -43,6 +44,7 @@ const PLAYER_COUNT: usize = 2;
 
 /// Final result of a game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Outcome {
     /// One player won (on score, then on complete rows).
     Winner(PlayerId),
@@ -66,6 +68,7 @@ pub enum IllegalMove {
 
 /// Complete game state. Cloning it is cheap enough for tree search.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Game {
     boards: [PlayerBoard; PLAYER_COUNT],
     table: Table,
@@ -296,6 +299,41 @@ mod tests {
         );
         assert!(game.tiles(Source::Center).is_empty());
         assert_eq!(game.outcome(), None);
+    }
+
+    #[cfg(feature = "serde")]
+    fn midgame(seed: u64) -> Game {
+        let mut game = Game::new(seed);
+        for _ in 0..7 {
+            let chosen = game.legal_moves()[0];
+            game.play(chosen).expect("legal moves are playable");
+        }
+        game
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn serialized_game_plays_on_like_the_original_once_reseeded() {
+        let mut original = midgame(4);
+        let json = serde_json::to_string(&original).expect("games serialize");
+        let mut copy: Game = serde_json::from_str(&json).expect("games deserialize");
+
+        original.reseed(8);
+        copy.reseed(8);
+
+        assert_eq!(copy, original);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn serialized_game_does_not_reveal_the_draws() {
+        let mut reseeded = midgame(4);
+        reseeded.reseed(99);
+
+        assert_eq!(
+            serde_json::to_string(&reseeded).expect("games serialize"),
+            serde_json::to_string(&midgame(4)).expect("games serialize")
+        );
     }
 
     #[test]

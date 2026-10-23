@@ -8,10 +8,16 @@ license.workspace = true
 
 [dependencies]
 rand_chacha.workspace = true
+serde = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+serde_json.workspace = true
+
+[features]
+# Positions as data, for an AI running away from the server.
+serde = ["dep:serde"]
 
 [lints]
 workspace = true

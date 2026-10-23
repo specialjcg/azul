@@ -1,7 +1,8 @@
 //! `azul-server <model> [port] [static dir]`: plays against the network on
 //! `http://localhost:<port>` (8080 and `frontend/dist` by default). The
 //! `AZUL_MAX_SIMULATIONS` variable lowers the simulations one request may ask
-//! for, for small machines.
+//! for, for small machines. Browsers download the network from `/api/model`
+//! to search on their own.
 
 use std::path::PathBuf;
 
@@ -39,9 +40,13 @@ async fn main() -> Result<()> {
         .context("AZUL_MAX_SIMULATIONS must be a number")?
         .unwrap_or(MAX_SIMULATIONS);
 
-    let evaluator = NetworkEvaluator::load(&model, ModelConfig::default(), default_device())?;
-    let state =
-        AppState::new(Box::new(PuctSearcher::new(evaluator))).with_max_simulations(max_simulations);
+    let weights =
+        std::fs::read(&model).with_context(|| format!("cannot read {}", model.display()))?;
+    let evaluator =
+        NetworkEvaluator::from_bytes(weights.clone(), ModelConfig::default(), default_device())?;
+    let state = AppState::new(Box::new(PuctSearcher::new(evaluator)))
+        .with_max_simulations(max_simulations)
+        .with_weights(weights);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .with_context(|| format!("cannot listen on port {port}"))?;

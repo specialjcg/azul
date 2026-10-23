@@ -3,6 +3,7 @@ pub const ROW_COUNT: usize = 5;
 
 /// A row index on a player board, guaranteed to be in `0..5`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Row(u8);
 
 impl Row {

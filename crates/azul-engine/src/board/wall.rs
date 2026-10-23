@@ -8,6 +8,7 @@ const COLOR_BONUS: u16 = 10;
 
 /// The 5×5 wall, one bit per cell. Cell colors follow the fixed Azul pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Wall(u32);
 
 impl Wall {

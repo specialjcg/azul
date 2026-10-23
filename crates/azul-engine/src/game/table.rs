@@ -12,6 +12,7 @@ pub(crate) struct Taken {
 
 /// Factories, center, and whether the first player token is still in the center.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Table {
     factories: [TileCounts; FACTORY_COUNT],
     center: TileCounts,

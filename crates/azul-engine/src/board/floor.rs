@@ -5,6 +5,7 @@ const SLOTS: u8 = PENALTIES.len() as u8;
 
 /// The floor line: tiles that could not be placed, and the first player token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Floor {
     tiles: TileCounts,
     has_first_player_token: bool,

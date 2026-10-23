@@ -5,6 +5,7 @@ pub const FACTORY_COUNT: usize = 5;
 
 /// A factory index, guaranteed to be in `0..5`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FactoryId(u8);
 
 impl FactoryId {
@@ -26,6 +27,7 @@ impl FactoryId {
 
 /// Where tiles are taken from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Source {
     /// One of the factories.
     Factory(FactoryId),
@@ -35,6 +37,7 @@ pub enum Source {
 
 /// Where the taken tiles go on the player's board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Destination {
     /// A pattern line.
     PatternLine(Row),
@@ -44,6 +47,7 @@ pub enum Destination {
 
 /// One turn: take every tile of `color` from `source` and put it on `destination`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Move {
     /// Where tiles come from.
     pub source: Source,

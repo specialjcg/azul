@@ -6,7 +6,8 @@ use burn::nn::{Embedding, EmbeddingConfig, Linear, LinearConfig, Relu};
 use std::path::Path;
 
 use burn::prelude::*;
-use burn::store::RecordError;
+use burn::store::{ModuleRecord, RecordError};
+use burn::tensor::Bytes;
 use burn::tensor::activation::sigmoid;
 
 /// Feed-forward width of each transformer layer, relative to the token width.
@@ -125,19 +126,34 @@ impl AzulNet {
     ///
     /// Fails when the file is missing or matches neither shape.
     pub fn load_weights(self, path: &Path) -> Result<Self, RecordError> {
+        self.load_record(ModuleRecord::load(path)?)
+    }
+
+    /// Same as [`Self::load_weights`], from the bytes of a saved file.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the bytes are not a weights file of either shape.
+    pub fn load_weight_bytes(self, bytes: Vec<u8>) -> Result<Self, RecordError> {
+        self.load_record(ModuleRecord::from_bytes(Bytes::from_bytes_vec(bytes))?)
+    }
+
+    fn load_record(self, record: ModuleRecord) -> Result<Self, RecordError> {
         let fresh_margin = self.margin_output.clone();
-        self.clone().try_load_file(path).or_else(|error| {
-            Self {
-                margin_output: None,
-                ..self
-            }
-            .try_load_file(path)
-            .map(|network| Self {
-                margin_output: fresh_margin,
-                ..network
+        self.clone()
+            .try_load_record(record.clone())
+            .or_else(|error| {
+                Self {
+                    margin_output: None,
+                    ..self
+                }
+                .try_load_record(record)
+                .map(|network| Self {
+                    margin_output: fresh_margin,
+                    ..network
+                })
+                .map_err(|_| error)
             })
-            .map_err(|_| error)
-        })
     }
 }
 
@@ -205,6 +221,23 @@ mod tests {
 
         assert_eq!(
             loaded_values.expect("weights match"),
+            values(&saved, &device)
+        );
+    }
+
+    #[test]
+    fn saved_weights_load_back_from_bytes() {
+        let device = device();
+        let saved = AzulNet::new(SMALL, &device);
+        let path = weights_file("bytes");
+        saved.clone().save_file(&path).expect("saving succeeds");
+        let bytes = std::fs::read(&path).expect("file was saved");
+        std::fs::remove_file(&path).ok();
+
+        let loaded = AzulNet::new(SMALL, &device).load_weight_bytes(bytes);
+
+        assert_eq!(
+            values(&loaded.expect("weights match"), &device),
             values(&saved, &device)
         );
     }

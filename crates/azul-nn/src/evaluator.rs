@@ -60,6 +60,18 @@ impl NetworkEvaluator {
             .with_context(|| format!("cannot load network from {}", path.display()))?;
         Ok(Self::new(network, device))
     }
+
+    /// Same as [`Self::load`], from the bytes of a saved file.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the bytes are not weights for a network of shape `config`.
+    pub fn from_bytes(bytes: Vec<u8>, config: ModelConfig, device: Device) -> Result<Self> {
+        let network = AzulNet::new(config, &device)
+            .load_weight_bytes(bytes)
+            .context("cannot load network from bytes")?;
+        Ok(Self::new(network, device))
+    }
 }
 
 impl NetworkEvaluator {

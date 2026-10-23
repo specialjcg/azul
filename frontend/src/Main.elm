@@ -6,6 +6,7 @@ import Html exposing (Html, button, div, h1, header, label, main_, option, p, se
 import Html.Attributes exposing (attribute, class, disabled, selected, style, value)
 import Html.Events exposing (onClick, onInput)
 import Http
+import LocalAi
 import Types exposing (AiTurn, Analysis, Color, Game, Move, Selection)
 import View.Analysis
 import View.Board
@@ -19,7 +20,7 @@ main =
         { init = init
         , update = update
         , view = view
-        , subscriptions = always Sub.none
+        , subscriptions = always (LocalAi.replies GotLocalSearch LocalAiFailed)
         }
 
 
@@ -34,6 +35,7 @@ type alias Model =
     , analysis : Maybe ( Int, Analysis )
     , selection : Maybe Selection
     , hint : Maybe Move
+    , engine : Engine
     , simulations : Int
     , humanSeat : Int
     , thinking : Bool
@@ -41,9 +43,32 @@ type alias Model =
     }
 
 
-simulationChoices : List Int
-simulationChoices =
-    [ 10, 30, 60 ]
+{-| Where the AI searches: the server is a small machine, the browser
+downloads the network once and searches faster.
+-}
+type Engine
+    = OnServer
+    | InBrowser
+
+
+simulationChoices : Engine -> List Int
+simulationChoices engine =
+    case engine of
+        OnServer ->
+            [ 10, 30, 60 ]
+
+        InBrowser ->
+            [ 50, 200, 400 ]
+
+
+defaultSimulations : Engine -> Int
+defaultSimulations engine =
+    case engine of
+        OnServer ->
+            30
+
+        InBrowser ->
+            200
 
 
 init : () -> ( Model, Cmd Msg )
@@ -52,7 +77,8 @@ init _ =
       , analysis = Nothing
       , selection = Nothing
       , hint = Nothing
-      , simulations = 30
+      , engine = InBrowser
+      , simulations = defaultSimulations InBrowser
       , humanSeat = 0
       , thinking = True
       , error = Nothing
@@ -68,12 +94,16 @@ init _ =
 type Msg
     = NewGame
     | SwapSeats
+    | SetEngine String
     | SetSimulations String
     | GotGame (Result Http.Error Game)
     | Pick (Maybe Int) Color
     | Place (Maybe Int)
     | PlayMove Move
     | GotAiTurn (Result Http.Error AiTurn)
+    | GotLocalSearch LocalAi.Reply
+    | LocalAiFailed String
+    | GotLocalAiGame Move Analysis (Result Http.Error Game)
     | Analyse
     | GotAnalysis Int (Result Http.Error Analysis)
     | Hint Move
@@ -89,6 +119,17 @@ update msg model =
 
         SwapSeats ->
             update NewGame { model | humanSeat = 1 - model.humanSeat }
+
+        SetEngine choice ->
+            let
+                engine =
+                    if choice == "server" then
+                        OnServer
+
+                    else
+                        InBrowser
+            in
+            ( { model | engine = engine, simulations = defaultSimulations engine }, Cmd.none )
 
         SetSimulations choice ->
             ( { model | simulations = String.toInt choice |> Maybe.withDefault model.simulations }
@@ -140,18 +181,57 @@ update msg model =
                     ( model, Cmd.none )
 
         GotAiTurn (Ok turn) ->
-            continue
-                { model | analysis = Just ( 1 - model.humanSeat, turn.analysis ), hint = Just turn.played }
-                turn.game
+            aiPlayed model turn.played turn.analysis turn.game
 
         GotAiTurn (Err error) ->
+            ( { model | thinking = False, error = Just (Api.errorMessage error) }, Cmd.none )
+
+        GotLocalSearch reply ->
+            case ( model.game, reply.result ) of
+                ( Just game, Ok analysis ) ->
+                    if game.id /= reply.game then
+                        ( model, Cmd.none )
+
+                    else
+                        case ( reply.purpose, List.head analysis.moves ) of
+                            ( LocalAi.Turn, Just best ) ->
+                                ( model, Api.playMove game best.move (GotLocalAiGame best.move analysis) )
+
+                            ( LocalAi.Turn, Nothing ) ->
+                                ( { model | thinking = False }, Cmd.none )
+
+                            ( LocalAi.AnalysisFor seat, _ ) ->
+                                ( { model | thinking = False, analysis = Just ( seat, analysis ), hint = Nothing }, Cmd.none )
+
+                ( _, Err error ) ->
+                    update (LocalAiFailed error) model
+
+                ( Nothing, Ok _ ) ->
+                    ( model, Cmd.none )
+
+        LocalAiFailed error ->
+            ( { model | thinking = False, error = Just error }, Cmd.none )
+
+        GotLocalAiGame played analysis (Ok game) ->
+            aiPlayed model played analysis game
+
+        GotLocalAiGame _ _ (Err error) ->
             ( { model | thinking = False, error = Just (Api.errorMessage error) }, Cmd.none )
 
         Analyse ->
             case model.game of
                 Just game ->
                     ( { model | thinking = True }
-                    , Api.analyse game model.simulations (GotAnalysis game.currentPlayer)
+                    , case model.engine of
+                        OnServer ->
+                            Api.analyse game model.simulations (GotAnalysis game.currentPlayer)
+
+                        InBrowser ->
+                            LocalAi.search
+                                { game = game.id
+                                , simulations = model.simulations
+                                , purpose = LocalAi.AnalysisFor game.currentPlayer
+                                }
                     )
 
                 Nothing ->
@@ -188,7 +268,21 @@ continue model game =
         ( { next | thinking = False }, Cmd.none )
 
     else
-        ( { next | thinking = True }, Api.aiMove game model.simulations GotAiTurn )
+        ( { next | thinking = True }
+        , case model.engine of
+            OnServer ->
+                Api.aiMove game model.simulations GotAiTurn
+
+            InBrowser ->
+                LocalAi.search { game = game.id, simulations = model.simulations, purpose = LocalAi.Turn }
+        )
+
+
+{-| Shows the AI's move `played`, chosen after `analysis`.
+-}
+aiPlayed : Model -> Move -> Analysis -> Game -> ( Model, Cmd Msg )
+aiPlayed model played analysis game =
+    continue { model | analysis = Just ( 1 - model.humanSeat, analysis ), hint = Just played } game
 
 
 humanToMove : Model -> Game -> Bool
@@ -223,11 +317,19 @@ headerView : Model -> Html Msg
 headerView model =
     header [ class "header" ]
         [ h1 [] [ text "Azul" ]
-        , span [ class "muted" ] [ text "contre le réseau gen4 (PUCT)" ]
+        , span [ class "muted" ] [ text "contre le réseau gen11 (PUCT)" ]
         , div [ class "controls" ]
             [ label []
+                [ text "IA "
+                , select [ onInput SetEngine, disabled model.thinking ]
+                    [ option [ value "browser", selected (model.engine == InBrowser) ] [ text "navigateur" ]
+                    , option [ value "server", selected (model.engine == OnServer) ] [ text "serveur" ]
+                    ]
+                ]
+            , label []
                 [ text "Simulations "
-                , select [ onInput SetSimulations ] (List.map (simulationOption model.simulations) simulationChoices)
+                , select [ onInput SetSimulations ]
+                    (List.map (simulationOption model.simulations) (simulationChoices model.engine))
                 ]
             , button [ class "secondary", onClick SwapSeats, disabled model.thinking ]
                 [ text

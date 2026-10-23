@@ -2,6 +2,7 @@ use crate::row::ROW_COUNT;
 use crate::{Color, Row};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 enum PatternLine {
     #[default]
     Empty,
@@ -13,6 +14,7 @@ enum PatternLine {
 
 /// The five staging lines where tiles wait before reaching the wall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PatternLines([PatternLine; ROW_COUNT]);
 
 impl PatternLines {

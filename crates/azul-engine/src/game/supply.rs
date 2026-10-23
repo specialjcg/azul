@@ -7,11 +7,48 @@ pub(crate) const TILES_PER_COLOR: u8 = 20;
 
 /// The bag tiles are drawn from, the lid discarded tiles wait in, and the
 /// seeded generator that makes every draw reproducible.
+///
+/// Serialized without its generator, so a position sent away never reveals
+/// the coming draws; deserialized, it draws from seed 0 until reseeded.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(from = "Contents", into = "Contents")
+)]
 pub(crate) struct Supply {
     bag: TileCounts,
     lid: TileCounts,
     rng: ChaCha8Rng,
+}
+
+/// Bag and lid of a serialized [`Supply`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Contents {
+    bag: TileCounts,
+    lid: TileCounts,
+}
+
+#[cfg(feature = "serde")]
+impl From<Contents> for Supply {
+    fn from(contents: Contents) -> Self {
+        Self {
+            bag: contents.bag,
+            lid: contents.lid,
+            rng: ChaCha8Rng::seed_from_u64(0),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<Supply> for Contents {
+    fn from(supply: Supply) -> Self {
+        Self {
+            bag: supply.bag,
+            lid: supply.lid,
+        }
+    }
 }
 
 impl Supply {

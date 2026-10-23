@@ -2,6 +2,7 @@ use crate::Color;
 
 /// Tile count per color: the content of a bag, lid, factory or the center.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TileCounts([u8; Color::COUNT]);
 
 impl TileCounts {
