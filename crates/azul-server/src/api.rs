@@ -17,7 +17,8 @@ use crate::session::Session;
 use crate::sessions_api;
 use crate::view::{AnalysisView, GameView, MoveView};
 
-/// Most simulations one request may ask for.
+/// Most simulations one request may ask for, unless the state sets another
+/// limit.
 pub const MAX_SIMULATIONS: u32 = 5_000;
 
 /// Shared by every request: the games and sessions in progress and the
@@ -27,6 +28,7 @@ pub struct AppState {
     sessions: Mutex<HashMap<String, Session>>,
     next_id: AtomicU64,
     next_seed: AtomicU64,
+    max_simulations: u32,
     pub(crate) searcher: Box<dyn Searcher>,
 }
 
@@ -39,8 +41,23 @@ impl AppState {
             sessions: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             next_seed: AtomicU64::new(1),
+            max_simulations: MAX_SIMULATIONS,
             searcher,
         }
+    }
+
+    /// The same state, refusing requests for more than `max` simulations.
+    #[must_use]
+    pub fn with_max_simulations(self, max: u32) -> Self {
+        Self {
+            max_simulations: max,
+            ..self
+        }
+    }
+
+    /// Most simulations one request may ask for.
+    pub(crate) fn max_simulations(&self) -> u32 {
+        self.max_simulations
     }
 
     fn game(&self, id: u64) -> Result<Game, ApiError> {
@@ -84,9 +101,9 @@ pub enum ApiError {
     /// The game is over: there is nothing to search.
     #[error("game over")]
     GameOver,
-    /// Simulations outside `1..=MAX_SIMULATIONS`.
-    #[error("simulations must be between 1 and {MAX_SIMULATIONS}")]
-    BadSimulations,
+    /// Simulations outside `1..=<limit>`.
+    #[error("simulations must be between 1 and {0}")]
+    BadSimulations(u32),
     /// The search thread failed.
     #[error("search failed")]
     SearchFailed,
@@ -97,7 +114,7 @@ impl IntoResponse for ApiError {
         let status = match self {
             Self::UnknownGame => StatusCode::NOT_FOUND,
             Self::IllegalMove | Self::GameOver => StatusCode::CONFLICT,
-            Self::BadSimulations => StatusCode::BAD_REQUEST,
+            Self::BadSimulations(_) => StatusCode::BAD_REQUEST,
             Self::SearchFailed => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, self.to_string()).into_response()
@@ -200,8 +217,9 @@ async fn search(
     id: u64,
     simulations: u32,
 ) -> Result<(Move, AnalysisView), ApiError> {
-    if !(1..=MAX_SIMULATIONS).contains(&simulations) {
-        return Err(ApiError::BadSimulations);
+    let max = state.max_simulations();
+    if !(1..=max).contains(&simulations) {
+        return Err(ApiError::BadSimulations(max));
     }
     let game = state.game(id)?;
     if game.outcome().is_some() {
@@ -347,6 +365,20 @@ mod tests {
         let (status, _) = call(&app, "POST", &uri, json!({"simulations": 0})).await;
 
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn simulations_above_the_limit_are_refused() {
+        let state = AppState::new(Box::new(PuctSearcher::new(Playout::random(0))));
+        let app = router(Arc::new(state.with_max_simulations(3)));
+        let (_, created) = call(&app, "POST", "/api/games", json!({})).await;
+
+        let uri = format!("/api/games/{}/ai", created["id"]);
+        let (at_limit, _) = call(&app, "POST", &uri, json!({"simulations": 3})).await;
+        let (above, _) = call(&app, "POST", &uri, json!({"simulations": 4})).await;
+
+        assert_eq!(at_limit, StatusCode::OK);
+        assert_eq!(above, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

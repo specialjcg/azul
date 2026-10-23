@@ -11,6 +11,8 @@ ExecStart=/opt/azul/azul-server /opt/azul/data/model.bpk 3002 /opt/azul/static
 Restart=always
 RestartSec=5
 Environment=RUST_LOG=info
+# One shared vCPU without AVX2: about 75 ms per simulation.
+Environment=AZUL_MAX_SIMULATIONS=60
 
 # The VPS has 1 vCPU and 1 GB shared with the other games: searches yield.
 CPUWeight=50

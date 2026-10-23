@@ -12,14 +12,14 @@ use axum::{Json, Router};
 use azul_engine::Move;
 use serde::{Deserialize, Serialize};
 
-use crate::api::{AppState, MAX_SIMULATIONS};
+use crate::api::AppState;
 use crate::session::{SeatKind, Session, SessionError, SessionView};
 use crate::view::MoveView;
 
 /// Header carrying the seat token.
 pub const SEAT_TOKEN_HEADER: &str = "x-seat-token";
 
-/// AI simulations when the creator names none.
+/// AI simulations when the creator names none, within the state's limit.
 pub const DEFAULT_SIMULATIONS: u32 = 200;
 
 /// Letters of session codes, without the look-alikes 0, O, 1 and I.
@@ -61,9 +61,9 @@ pub enum SessionApiError {
     /// The `X-Seat-Token` header is missing.
     #[error("missing seat token")]
     MissingToken,
-    /// Simulations outside `1..=MAX_SIMULATIONS`.
-    #[error("simulations must be between 1 and {MAX_SIMULATIONS}")]
-    BadSimulations,
+    /// Simulations outside `1..=<limit>`.
+    #[error("simulations must be between 1 and {0}")]
+    BadSimulations(u32),
     /// The session refused the request.
     #[error(transparent)]
     Session(#[from] SessionError),
@@ -74,7 +74,9 @@ impl IntoResponse for SessionApiError {
         let status = match self {
             Self::UnknownSession => StatusCode::NOT_FOUND,
             Self::MissingToken | Self::Session(SessionError::UnknownToken) => StatusCode::FORBIDDEN,
-            Self::BadSimulations | Self::Session(SessionError::BadSeats) => StatusCode::BAD_REQUEST,
+            Self::BadSimulations(_) | Self::Session(SessionError::BadSeats) => {
+                StatusCode::BAD_REQUEST
+            }
             Self::Session(
                 SessionError::NoFreeSeat
                 | SessionError::NotStarted
@@ -115,9 +117,10 @@ async fn create_session(
     State(state): State<Arc<AppState>>,
     Json(request): Json<NewSession>,
 ) -> Result<Json<SeatGrant>, SessionApiError> {
-    let simulations = request.simulations.unwrap_or(DEFAULT_SIMULATIONS);
-    if !(1..=MAX_SIMULATIONS).contains(&simulations) {
-        return Err(SessionApiError::BadSimulations);
+    let max = state.max_simulations();
+    let simulations = request.simulations.unwrap_or(DEFAULT_SIMULATIONS.min(max));
+    if !(1..=max).contains(&simulations) {
+        return Err(SessionApiError::BadSimulations(max));
     }
     let token = random_token();
     let (session, seat) = Session::new(&request.seats, simulations, token.clone(), Instant::now())?;
@@ -433,5 +436,18 @@ mod tests {
         assert_eq!(two_ais, StatusCode::BAD_REQUEST);
         assert_eq!(no_simulation, StatusCode::BAD_REQUEST);
         assert_eq!(unknown, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn the_default_simulations_respect_the_limit() {
+        let state = AppState::new(Box::new(PuctSearcher::new(Playout::random(0))));
+        let app = router(Arc::new(state.with_max_simulations(3)));
+        let body = json!({"seats": ["human", "ai"]});
+        let (default, _) = call(&app, "POST", "/api/sessions", None, body).await;
+        let body = json!({"seats": ["human", "ai"], "simulations": 4});
+        let (above, _) = call(&app, "POST", "/api/sessions", None, body).await;
+
+        assert_eq!(default, StatusCode::OK);
+        assert_eq!(above, StatusCode::BAD_REQUEST);
     }
 }

@@ -43,7 +43,7 @@ type alias Model =
 
 simulationChoices : List Int
 simulationChoices =
-    [ 50, 200, 800, 2000 ]
+    [ 10, 30, 60 ]
 
 
 init : () -> ( Model, Cmd Msg )
@@ -52,7 +52,7 @@ init _ =
       , analysis = Nothing
       , selection = Nothing
       , hint = Nothing
-      , simulations = 200
+      , simulations = 30
       , humanSeat = 0
       , thinking = True
       , error = Nothing

@@ -1,11 +1,13 @@
 //! `azul-server <model> [port] [static dir]`: plays against the network on
-//! `http://localhost:<port>` (8080 and `frontend/dist` by default).
+//! `http://localhost:<port>` (8080 and `frontend/dist` by default). The
+//! `AZUL_MAX_SIMULATIONS` variable lowers the simulations one request may ask
+//! for, for small machines.
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use azul_nn::{ModelConfig, NetworkEvaluator, default_device};
-use azul_server::{AppState, PuctSearcher, app};
+use azul_server::{AppState, MAX_SIMULATIONS, PuctSearcher, app};
 
 const DEFAULT_PORT: u16 = 8080;
 const DEFAULT_STATIC_DIR: &str = "frontend/dist";
@@ -30,8 +32,16 @@ async fn main() -> Result<()> {
             .unwrap_or_else(|| DEFAULT_STATIC_DIR.to_owned()),
     );
 
+    let max_simulations = std::env::var("AZUL_MAX_SIMULATIONS")
+        .ok()
+        .map(|max| max.parse::<u32>())
+        .transpose()
+        .context("AZUL_MAX_SIMULATIONS must be a number")?
+        .unwrap_or(MAX_SIMULATIONS);
+
     let evaluator = NetworkEvaluator::load(&model, ModelConfig::default(), default_device())?;
-    let state = AppState::new(Box::new(PuctSearcher::new(evaluator)));
+    let state =
+        AppState::new(Box::new(PuctSearcher::new(evaluator))).with_max_simulations(max_simulations);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .with_context(|| format!("cannot listen on port {port}"))?;
