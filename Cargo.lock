@@ -430,6 +430,7 @@ dependencies = [
  "azul-mcts",
  "azul-nn",
  "rand_chacha 0.10.0",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

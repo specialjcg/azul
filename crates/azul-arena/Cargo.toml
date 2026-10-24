@@ -8,10 +8,11 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-azul-engine.workspace = true
+azul-engine = { workspace = true, features = ["serde"] }
 azul-mcts.workspace = true
 azul-nn.workspace = true
 rand_chacha.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [features]
