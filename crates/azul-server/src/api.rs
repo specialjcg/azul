@@ -6,13 +6,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use azul_engine::{Game, Move};
 use serde::{Deserialize, Serialize};
 
+use crate::auth::{self, Account, Authenticator};
 use crate::search::Searcher;
 use crate::session::Session;
 use crate::sessions_api;
@@ -38,6 +39,7 @@ pub struct AppState {
     pub(crate) table_simulations: u32,
     weights: Option<Bytes>,
     store: Option<GameStore>,
+    authenticator: Option<Authenticator>,
     pub(crate) searcher: Box<dyn Searcher>,
 }
 
@@ -54,6 +56,7 @@ impl AppState {
             table_simulations: TABLE_SIMULATIONS,
             weights: None,
             store: None,
+            authenticator: None,
             searcher,
         }
     }
@@ -75,6 +78,25 @@ impl AppState {
             table_simulations: simulations,
             ..self
         }
+    }
+
+    /// The same state, naming the players logged in at eigenplay; without
+    /// it everyone is a guest.
+    #[must_use]
+    pub fn with_authenticator(self, authenticator: Authenticator) -> Self {
+        Self {
+            authenticator: Some(authenticator),
+            ..self
+        }
+    }
+
+    pub(crate) const fn authenticator(&self) -> Option<&Authenticator> {
+        self.authenticator.as_ref()
+    }
+
+    /// The account logged in through `headers`, `None` for a guest.
+    pub(crate) fn account(&self, headers: &HeaderMap) -> Option<Account> {
+        self.authenticator.as_ref()?.account(headers)
     }
 
     /// The same state, handing `weights` (a `.bpk` file) to browsers that
@@ -221,6 +243,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/games/{id}/analysis", post(analyse))
         .route("/api/games/{id}/ai", post(ai_move))
         .merge(sessions_api::routes())
+        .merge(auth::routes())
         .with_state(state)
 }
 

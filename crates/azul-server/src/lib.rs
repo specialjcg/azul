@@ -3,6 +3,7 @@
 //! static files.
 
 mod api;
+mod auth;
 mod search;
 mod session;
 mod sessions_api;
@@ -16,6 +17,7 @@ use axum::Router;
 use tower_http::services::ServeDir;
 
 pub use api::{AiTurn, ApiError, AppState, MAX_SIMULATIONS, NewGame, SearchRequest, router};
+pub use auth::{Account, Authenticator, SESSION_COOKIE};
 pub use search::{PuctSearcher, Searcher};
 pub use session::{
     AiJob, IDLE_TIMEOUT, SEATS, SeatKind, SeatView, Session, SessionError, SessionView,

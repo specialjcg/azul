@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use azul_engine::{Game, Move, PlayerId};
 use serde::{Deserialize, Serialize};
 
+use crate::auth::Account;
 use crate::view::GameView;
 
 /// Seats a session may have: one per player of the game.
@@ -53,6 +54,8 @@ struct Seat {
     kind: SeatKind,
     /// Token of the human holding the seat.
     token: Option<String>,
+    /// Account of that human, `None` for a guest.
+    account: Option<Account>,
     ready: bool,
 }
 
@@ -89,7 +92,7 @@ pub struct Session {
 
 impl Session {
     /// Session of `kinds`, whose first human seat goes to the creator under
-    /// `token`.
+    /// `token`, logged in as `account` or a guest.
     ///
     /// # Errors
     ///
@@ -99,6 +102,7 @@ impl Session {
         kinds: &[SeatKind],
         simulations: u32,
         token: String,
+        account: Option<Account>,
         now: Instant,
     ) -> Result<(Self, usize), SessionError> {
         if !SEATS.contains(&kinds.len()) || !kinds.contains(&SeatKind::Human) {
@@ -110,6 +114,7 @@ impl Session {
                 .map(|&kind| Seat {
                     kind,
                     token: None,
+                    account: None,
                     ready: false,
                 })
                 .collect(),
@@ -118,22 +123,29 @@ impl Session {
             version: 0,
             last_activity: now,
         };
-        let seat = session.join(token, now)?;
+        let seat = session.join(token, account, now)?;
         Ok((session, seat))
     }
 
-    /// Gives the first free human seat to `token`.
+    /// Gives the first free human seat to `token`, logged in as `account` or
+    /// a guest.
     ///
     /// # Errors
     ///
     /// [`SessionError::NoFreeSeat`] when every human seat is taken.
-    pub fn join(&mut self, token: String, now: Instant) -> Result<usize, SessionError> {
+    pub fn join(
+        &mut self,
+        token: String,
+        account: Option<Account>,
+        now: Instant,
+    ) -> Result<usize, SessionError> {
         let seat = self
             .seats
             .iter()
             .position(Seat::is_free)
             .ok_or(SessionError::NoFreeSeat)?;
         self.seats[seat].token = Some(token);
+        self.seats[seat].account = account;
         self.touch(now);
         Ok(seat)
     }
@@ -235,6 +247,10 @@ impl Session {
                     kind: seat.kind,
                     taken: seat.kind == SeatKind::Ai || seat.token.is_some(),
                     ready: seat.kind == SeatKind::Ai || seat.ready,
+                    name: seat
+                        .account
+                        .as_ref()
+                        .map(|account| account.username.clone()),
                 })
                 .collect(),
             game: self.game.as_ref().map(|game| GameView::new(0, game)),
@@ -281,7 +297,7 @@ pub struct SessionView {
 }
 
 /// One seat as clients see it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeatView {
     /// Who plays it.
@@ -290,6 +306,8 @@ pub struct SeatView {
     pub taken: bool,
     /// Ready to start, always for the AI.
     pub ready: bool,
+    /// Account name of the human holding it, `None` for a guest or the AI.
+    pub name: Option<String>,
 }
 
 #[cfg(test)]
@@ -299,8 +317,9 @@ mod tests {
     const HUMANS: [SeatKind; 2] = [SeatKind::Human, SeatKind::Human];
 
     fn started(now: Instant) -> Session {
-        let (mut session, _) = Session::new(&HUMANS, 50, "a".into(), now).expect("valid seats");
-        session.join("b".into(), now).expect("a free seat");
+        let (mut session, _) =
+            Session::new(&HUMANS, 50, "a".into(), None, now).expect("valid seats");
+        session.join("b".into(), None, now).expect("a free seat");
         session.ready("a", 7, now).expect("seated");
         session.ready("b", 7, now).expect("seated");
         session
@@ -325,7 +344,7 @@ mod tests {
             &[SeatKind::Ai, SeatKind::Ai],
         ] {
             assert_eq!(
-                Session::new(kinds, 50, "a".into(), now).err(),
+                Session::new(kinds, 50, "a".into(), None, now).err(),
                 Some(SessionError::BadSeats)
             );
         }
@@ -335,7 +354,7 @@ mod tests {
     fn a_session_of_three_deals_a_three_player_game() {
         let now = Instant::now();
         let kinds = [SeatKind::Human, SeatKind::Ai, SeatKind::Ai];
-        let (mut session, _) = Session::new(&kinds, 50, "a".into(), now).expect("valid");
+        let (mut session, _) = Session::new(&kinds, 50, "a".into(), None, now).expect("valid");
 
         session.ready("a", 7, now).expect("seated");
         session.restart("a", 8, now).expect("seated");
@@ -349,7 +368,7 @@ mod tests {
     fn creator_takes_the_first_human_seat() {
         let kinds = [SeatKind::Ai, SeatKind::Human];
 
-        let (_, seat) = Session::new(&kinds, 50, "a".into(), Instant::now()).expect("valid");
+        let (_, seat) = Session::new(&kinds, 50, "a".into(), None, Instant::now()).expect("valid");
 
         assert_eq!(seat, 1);
     }
@@ -358,19 +377,22 @@ mod tests {
     fn a_full_session_refuses_newcomers() {
         let now = Instant::now();
         let kinds = [SeatKind::Human, SeatKind::Ai];
-        let (mut session, _) = Session::new(&kinds, 50, "a".into(), now).expect("valid");
+        let (mut session, _) = Session::new(&kinds, 50, "a".into(), None, now).expect("valid");
 
-        assert_eq!(session.join("b".into(), now), Err(SessionError::NoFreeSeat));
+        assert_eq!(
+            session.join("b".into(), None, now),
+            Err(SessionError::NoFreeSeat)
+        );
     }
 
     #[test]
     fn the_game_waits_for_every_human() {
         let now = Instant::now();
-        let (mut session, _) = Session::new(&HUMANS, 50, "a".into(), now).expect("valid");
+        let (mut session, _) = Session::new(&HUMANS, 50, "a".into(), None, now).expect("valid");
         session.ready("a", 7, now).expect("seated");
         assert!(session.view().game.is_none());
 
-        session.join("b".into(), now).expect("a free seat");
+        session.join("b".into(), None, now).expect("a free seat");
         session.ready("b", 7, now).expect("seated");
 
         assert!(session.view().game.is_some());
@@ -420,7 +442,7 @@ mod tests {
     fn the_ai_owes_a_move_on_its_turn_only() {
         let now = Instant::now();
         let kinds = [SeatKind::Human, SeatKind::Ai];
-        let (mut session, _) = Session::new(&kinds, 50, "a".into(), now).expect("valid");
+        let (mut session, _) = Session::new(&kinds, 50, "a".into(), None, now).expect("valid");
         session.ready("a", 7, now).expect("seated");
         assert!(session.ai_job().is_none());
 
@@ -435,7 +457,7 @@ mod tests {
     fn stale_ai_answers_are_dropped() {
         let now = Instant::now();
         let kinds = [SeatKind::Ai, SeatKind::Human];
-        let (mut session, _) = Session::new(&kinds, 50, "a".into(), now).expect("valid");
+        let (mut session, _) = Session::new(&kinds, 50, "a".into(), None, now).expect("valid");
         session.ready("a", 7, now).expect("seated");
         let job = session.ai_job().expect("the AI starts");
 
@@ -457,7 +479,7 @@ mod tests {
     fn the_view_hides_tokens_and_shows_ai_seats_ready() {
         let now = Instant::now();
         let kinds = [SeatKind::Human, SeatKind::Ai];
-        let (session, _) = Session::new(&kinds, 50, "secret".into(), now).expect("valid");
+        let (session, _) = Session::new(&kinds, 50, "secret".into(), None, now).expect("valid");
 
         let view = session.view();
 
@@ -471,8 +493,34 @@ mod tests {
             SeatView {
                 kind: SeatKind::Ai,
                 taken: true,
-                ready: true
+                ready: true,
+                name: None
             }
+        );
+    }
+
+    fn account(username: &str) -> Account {
+        Account {
+            id: format!("id-{username}"),
+            username: username.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_seat_taken_by_an_account_shows_its_name_only() {
+        let now = Instant::now();
+        let (mut session, _) =
+            Session::new(&HUMANS, 50, "a".into(), Some(account("ann")), now).expect("valid");
+        session.join("b".into(), None, now).expect("a free seat");
+
+        let view = session.view();
+
+        let names: Vec<_> = view.seats.iter().map(|seat| seat.name.as_deref()).collect();
+        assert_eq!(names, [Some("ann"), None]);
+        assert!(
+            !serde_json::to_string(&view)
+                .expect("json")
+                .contains("id-ann")
         );
     }
 }

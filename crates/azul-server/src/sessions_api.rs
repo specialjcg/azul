@@ -116,6 +116,7 @@ pub fn spawn_purge(state: Arc<AppState>) {
 
 async fn create_session(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(request): Json<NewSession>,
 ) -> Result<Json<SeatGrant>, SessionApiError> {
     let max = state.max_simulations();
@@ -124,7 +125,14 @@ async fn create_session(
         return Err(SessionApiError::BadSimulations(max));
     }
     let token = random_token();
-    let (session, seat) = Session::new(&request.seats, simulations, token.clone(), Instant::now())?;
+    let account = state.account(&headers);
+    let (session, seat) = Session::new(
+        &request.seats,
+        simulations,
+        token.clone(),
+        account,
+        Instant::now(),
+    )?;
     let view = session.view();
     let mut sessions = state.lock_sessions();
     let code = loop {
@@ -152,10 +160,12 @@ async fn show_session(
 async fn join_session(
     State(state): State<Arc<AppState>>,
     Path(code): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<SeatGrant>, SessionApiError> {
     let token = random_token();
+    let account = state.account(&headers);
     let (seat, session) = with_session(&state, &code, |session| {
-        let seat = session.join(token.clone(), Instant::now())?;
+        let seat = session.join(token.clone(), account, Instant::now())?;
         Ok((seat, session.view()))
     })?;
     Ok(Json(SeatGrant {

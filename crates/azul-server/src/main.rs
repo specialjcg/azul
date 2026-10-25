@@ -3,13 +3,15 @@
 //! `AZUL_MAX_SIMULATIONS` variable lowers the simulations one request may ask
 //! for, for small machines; `AZUL_GAMES_DIR` names a directory to keep games
 //! in, so that they survive a restart. Browsers download the network from `/api/model`
-//! to search on their own.
+//! to search on their own. With `JWT_SECRET`, the secret of the eigenplay login,
+//! players logged in there are named; `AUTH_COOKIE_DOMAIN` is the domain its
+//! session cookie is cleared for at logout.
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use azul_nn::{ModelConfig, NetworkEvaluator, default_device};
-use azul_server::{AppState, GameStore, MAX_SIMULATIONS, PuctSearcher, app};
+use azul_server::{AppState, Authenticator, GameStore, MAX_SIMULATIONS, PuctSearcher, app};
 
 const DEFAULT_PORT: u16 = 8080;
 const DEFAULT_STATIC_DIR: &str = "frontend/dist";
@@ -53,6 +55,17 @@ async fn main() -> Result<()> {
         let store =
             GameStore::open(&dir).with_context(|| format!("cannot open {}", dir.display()))?;
         state = state.with_store(store);
+    }
+    if let Some(secret) = std::env::var("JWT_SECRET")
+        .ok()
+        .filter(|secret| !secret.is_empty())
+    {
+        let cookie_domain = std::env::var("AUTH_COOKIE_DOMAIN")
+            .ok()
+            .filter(|domain| !domain.is_empty());
+        state = state.with_authenticator(Authenticator::new(secret.as_bytes(), cookie_domain));
+    } else {
+        println!("JWT_SECRET unset: every player is a guest");
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
