@@ -9,6 +9,7 @@ import Html.Events exposing (onClick, onInput)
 import Http
 import LocalAi
 import Process
+import Selection
 import Task
 import Types exposing (AiTurn, Analysis, Color, Game, Move, Selection)
 import View.Analysis
@@ -198,25 +199,12 @@ update msg model =
             ( { model | thinking = False, error = Just (Api.errorMessage error) }, Cmd.none )
 
         Pick factory color ->
-            let
-                picked =
-                    { factory = factory, color = color }
-            in
-            ( { model
-                | selection =
-                    if model.selection == Just picked then
-                        Nothing
-
-                    else
-                        Just picked
-              }
-            , Cmd.none
-            )
+            ( { model | selection = Selection.toggle factory color model.selection }, Cmd.none )
 
         Place line ->
             case model.selection of
                 Just selection ->
-                    update (PlayMove { factory = selection.factory, color = selection.color, line = line }) model
+                    update (PlayMove (Selection.place line selection)) model
 
                 Nothing ->
                     ( model, Cmd.none )
@@ -745,14 +733,11 @@ boardView model game hintSeat seat =
             not game.over && game.currentPlayer == seat
 
         targets =
-            case ( isHuman, model.selection ) of
-                ( True, Just selection ) ->
-                    game.legalMoves
-                        |> List.filter (\candidate -> candidate.factory == selection.factory && candidate.color == selection.color)
-                        |> List.map .line
+            if isHuman then
+                Selection.targets game.legalMoves model.selection
 
-                _ ->
-                    []
+            else
+                []
 
         hint =
             if hintSeat == Just seat then
