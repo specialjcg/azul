@@ -91,6 +91,22 @@ suite =
             \_ ->
                 List.map Session.codeFromHash [ "#ABC234", "#abc234", "", "#ABC", "#ABC2340" ]
                     |> Expect.equal [ Just "ABC234", Just "ABC234", Nothing, Nothing, Nothing ]
+        , test "a session of four names who plays each seat" <|
+            \_ ->
+                Encode.encode 0 (Encoders.newSession [ Human, Ai, Ai, Human ])
+                    |> Expect.equal """{"seats":["human","ai","ai","human"]}"""
+        , test "more players add human seats, the chosen ones kept" <|
+            \_ ->
+                Session.resize 4 [ Ai, Human ]
+                    |> Expect.equal [ Ai, Human, Human, Human ]
+        , test "fewer players drop the last seats" <|
+            \_ ->
+                Session.resize 2 [ Human, Ai, Ai ]
+                    |> Expect.equal [ Human, Ai ]
+        , test "boards follow turn order from one's own seat" <|
+            \_ ->
+                Session.boardOrder 2 4
+                    |> Expect.equal [ 2, 3, 0, 1 ]
         , test "a seat kept in the tab comes back" <|
             \_ ->
                 let

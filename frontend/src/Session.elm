@@ -2,10 +2,12 @@ port module Session exposing
     ( Flags
     , Model
     , Msg(..)
+    , boardOrder
     , codeFromHash
     , init
     , lobby
     , newer
+    , resize
     , subscriptions
     , toMove
     , update
@@ -139,6 +141,21 @@ codeFromHash hash =
         Nothing
 
 
+{-| The seats of a session of `players`: the chosen kinds kept, new seats
+human.
+-}
+resize : Int -> List SeatKind -> List SeatKind
+resize players seats =
+    List.take players (seats ++ List.repeat players Human)
+
+
+{-| Seats from `mine` on, in turn order, around a table of `players`.
+-}
+boardOrder : Int -> Int -> List Int
+boardOrder mine players =
+    List.range 0 (players - 1) |> List.map (\offset -> modBy players (mine + offset))
+
+
 {-| The later of two states of a session, answers arriving out of order.
 -}
 newer : SessionView -> SessionView -> SessionView
@@ -170,6 +187,7 @@ toMove seat session =
 -}
 type Msg
     = SetSeat Int String
+    | SetPlayers String
     | SetCode String
     | Create
     | Join
@@ -206,6 +224,13 @@ update msg model =
                                 current
                         )
                         form.seats
+            in
+            ( { model | stage = Lobby { form | seats = seats } }, Cmd.none )
+
+        ( SetPlayers players, Lobby form ) ->
+            let
+                seats =
+                    String.toInt players |> Maybe.map (\count -> resize count form.seats) |> Maybe.withDefault form.seats
             in
             ( { model | stage = Lobby { form | seats = seats } }, Cmd.none )
 
@@ -412,7 +437,7 @@ lobbyView busy form =
     main_ [ class "online" ]
         [ section [ class "panel" ]
             [ h2 [] [ text "Créer un salon" ]
-            , div [ class "seat-choices" ] (List.indexedMap seatChoice form.seats)
+            , div [ class "seat-choices" ] (playersChoice (List.length form.seats) :: List.indexedMap seatChoice form.seats)
             , button [ class "action", onClick Create, disabled (busy || not (List.member Human form.seats)) ] [ text "Créer" ]
             ]
         , section [ class "panel" ]
@@ -430,6 +455,18 @@ lobbyView busy form =
                 , button [ class "action", disabled busy ] [ text "Rejoindre" ]
                 ]
             ]
+        ]
+
+
+playersChoice : Int -> Html Msg
+playersChoice count =
+    label []
+        [ text "Joueurs "
+        , select [ onInput SetPlayers ]
+            (List.map
+                (\players -> option [ value (String.fromInt players), selected (players == count) ] [ text (String.fromInt players) ])
+                [ 2, 3, 4 ]
+            )
         ]
 
 
@@ -453,9 +490,17 @@ waitingView model seat session =
     main_ [ class "online" ]
         [ section [ class "panel" ]
             [ h2 [] [ text "Salon ", span [ class "code" ] [ text seat.code ] ]
-            , p [ class "muted" ] [ text "Envoie ce lien à ton adversaire :" ]
+            , p [ class "muted" ]
+                [ text
+                    (if List.length session.seats > 2 then
+                        "Envoie ce lien à tes adversaires :"
+
+                     else
+                        "Envoie ce lien à ton adversaire :"
+                    )
+                ]
             , input [ class "share", readonly True, value (model.origin ++ "/#" ++ seat.code), attribute "aria-label" "Lien du salon" ] []
-            , ul [ class "seat-list" ] (List.indexedMap (seatLine seat.seat) session.seats)
+            , ul [ class "seat-list" ] (List.indexedMap (seatLine (List.length session.seats) seat.seat) session.seats)
             , if ready then
                 p [ class "muted" ] [ text "En attente des autres joueurs…" ]
 
@@ -465,8 +510,8 @@ waitingView model seat session =
         ]
 
 
-seatLine : Int -> Int -> Types.SeatView -> Html msg
-seatLine mine index seat =
+seatLine : Int -> Int -> Int -> Types.SeatView -> Html msg
+seatLine count mine index seat =
     let
         who =
             if index == mine then
@@ -476,7 +521,11 @@ seatLine mine index seat =
                 "l'IA"
 
             else if seat.taken then
-                "ton adversaire"
+                if count > 2 then
+                    "un adversaire"
+
+                else
+                    "ton adversaire"
 
             else
                 "place libre"
@@ -504,9 +553,6 @@ tableView model seated session game =
 
         playing =
             canPlay model seated
-
-        others =
-            List.range 0 (List.length game.players - 1) |> List.filter ((/=) mine)
     in
     main_ [ class "layout" ]
         [ div [ class "table" ]
@@ -527,25 +573,38 @@ tableView model seated session game =
                         Nothing
                 }
                 game
-            , div [ class "boards" ] (List.map (boardView session mine seated playing game) (mine :: others))
+            , div [ class "boards" ] (List.map (boardView session mine seated playing game) (boardOrder mine (List.length game.players)))
             ]
         ]
 
 
-{-| How a seat is named, from the point of view of `mine`.
+{-| How a seat is named, from the point of view of `mine`; with more than
+one opponent, by its place.
 -}
 called : SessionView -> Int -> Int -> String
 called session mine seat =
+    let
+        place =
+            if List.length session.seats > 2 then
+                " " ++ String.fromInt (seat + 1)
+
+            else
+                ""
+    in
     if seat == mine then
         "toi"
 
     else
         case List.drop seat session.seats |> List.head |> Maybe.map .kind of
             Just Ai ->
-                "l'IA"
+                "l'IA" ++ place
 
             _ ->
-                "ton adversaire"
+                if place == "" then
+                    "ton adversaire"
+
+                else
+                    "joueur" ++ place
 
 
 statusLine : SessionView -> Int -> Held -> Game -> Html msg
@@ -559,7 +618,7 @@ statusLine session mine seated game =
                             "Partie finie : tu gagnes !"
 
                         else
-                            "Partie finie : " ++ called session mine seat ++ " gagne."
+                            "Partie finie : " ++ capitalize (called session mine seat) ++ " gagne."
 
                     Nothing ->
                         "Partie finie : égalité."
@@ -573,7 +632,7 @@ statusLine session mine seated game =
                         "À toi : choisis des tuiles dans une fabrique ou au centre."
 
             else
-                "Au tour de " ++ called session mine game.currentPlayer ++ "…"
+                capitalize (called session mine game.currentPlayer) ++ " joue…"
     in
     div [ class "status" ]
         [ span [ class "round" ] [ text ("Manche " ++ String.fromInt game.round) ]
@@ -620,9 +679,6 @@ finale model session mine game =
         scoreOf seat =
             List.drop seat game.players |> List.head |> Maybe.map .score |> Maybe.withDefault 0
 
-        other =
-            1 - mine
-
         ( title, mood ) =
             case game.winner of
                 Just seat ->
@@ -638,14 +694,10 @@ finale model session mine game =
     div [ class ("finale " ++ mood) ]
         [ p [ class "finale-title" ] [ text title ]
         , p [ class "finale-scores" ]
-            [ text
-                ("Toi "
-                    ++ String.fromInt (scoreOf mine)
-                    ++ " – "
-                    ++ String.fromInt (scoreOf other)
-                    ++ " "
-                    ++ capitalize (called session mine other)
-                )
+            [ boardOrder mine (List.length game.players)
+                |> List.map (\seat -> capitalize (called session mine seat) ++ " " ++ String.fromInt (scoreOf seat))
+                |> String.join " · "
+                |> text
             ]
         , button [ class "action", onClick Restart, disabled model.busy ] [ text "Rejouer" ]
         ]
