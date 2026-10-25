@@ -237,3 +237,23 @@ button:disabled { cursor: default; }
 .heatmap thead th, .heatmap tr:first-child th { text-align: center; }
 .heatmap td { height: 24px; border-radius: 4px; font-size: 11px; text-align: center; color: var(--ink); }
 .heatmap td.strong { color: #fff; }
+
+/* Online */
+.online { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+.panel {
+  flex: 1 1 320px; max-width: 520px; min-width: 0; padding: 18px 20px; border-radius: 16px;
+  background: var(--paper-light); border: 1px solid var(--edge); box-shadow: 0 10px 22px rgba(70, 40, 12, .25);
+  display: flex; flex-direction: column; gap: 14px; align-items: flex-start;
+}
+.panel h2 { margin: 0; font-family: Marcellus, serif; font-weight: 400; font-size: 24px; }
+.panel p { margin: 0; }
+.seat-choices { display: flex; flex-wrap: wrap; gap: 10px; }
+.seat-choices label { display: flex; gap: 8px; align-items: center; color: var(--ink-soft); }
+.panel select, .panel input {
+  font: inherit; padding: 8px 10px; min-height: 44px; border-radius: 8px; border: 1px solid var(--edge); background: var(--paper);
+}
+.join { display: flex; flex-wrap: wrap; gap: 10px; }
+.code-input { width: 9ch; text-transform: uppercase; letter-spacing: .15em; font-variant-numeric: tabular-nums; }
+.code { letter-spacing: .15em; color: var(--azure); }
+.share { width: 100%; }
+.seat-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }

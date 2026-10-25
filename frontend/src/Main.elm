@@ -2,14 +2,17 @@ module Main exposing (main)
 
 import Api
 import Browser
+import Decoders
 import History exposing (History)
 import Html exposing (Html, button, div, h1, header, label, main_, option, p, select, span, text)
 import Html.Attributes exposing (attribute, class, disabled, selected, style, value)
 import Html.Events exposing (onClick, onInput)
 import Http
+import Json.Decode as Decode
 import LocalAi
 import Process
 import Selection
+import Session
 import Task
 import Types exposing (AiTurn, Analysis, Color, Game, Move, Selection)
 import View.Analysis
@@ -18,14 +21,27 @@ import View.Factories
 import View.Tile as Tile
 
 
-main : Program () Model Msg
+main : Program Decode.Value Model Msg
 main =
     Browser.element
         { init = init
         , update = update
         , view = view
-        , subscriptions = always (LocalAi.replies GotLocalSearch LocalAiFailed)
+        , subscriptions = subscriptions
         }
+
+
+subscriptions : Model -> Sub Msg
+subscriptions model =
+    Sub.batch
+        [ LocalAi.replies GotLocalSearch LocalAiFailed
+        , case model.online of
+            Just online ->
+                Sub.map OnlineMsg (Session.subscriptions online)
+
+            Nothing ->
+                Sub.none
+        ]
 
 
 
@@ -35,6 +51,7 @@ main =
 {-| `analysis` remembers the seat its values are for. `watching` is set while
 the AI plays both seats; `tick` tells the AI's latest scheduled turn from
 older ones. `replay` stays at the end until a finished game is replayed.
+`online` is set while playing over the network, the solo game kept aside.
 -}
 type alias Model =
     { game : Maybe Game
@@ -51,6 +68,8 @@ type alias Model =
     , replay : History.Cursor
     , thinking : Bool
     , error : Maybe String
+    , origin : String
+    , online : Maybe Session.Model
     }
 
 
@@ -99,8 +118,32 @@ defaultSimulations engine =
             200
 
 
-init : () -> ( Model, Cmd Msg )
-init _ =
+{-| The page passes its origin, the hash of a shared link and the seat kept
+in the tab.
+-}
+flagsDecoder : Decode.Decoder Session.Flags
+flagsDecoder =
+    Decode.map3 Session.Flags
+        (Decode.field "origin" Decode.string)
+        (Decode.field "hash" Decode.string)
+        (Decode.maybe (Decode.field "seat" Decoders.savedSeat))
+
+
+init : Decode.Value -> ( Model, Cmd Msg )
+init value =
+    let
+        flags =
+            Decode.decodeValue flagsDecoder value
+                |> Result.withDefault { origin = "", hash = "", saved = Nothing }
+
+        ( online, onlineCmd ) =
+            case Session.init flags of
+                Just ( model, cmd ) ->
+                    ( Just model, Cmd.map OnlineMsg cmd )
+
+                Nothing ->
+                    ( Nothing, Cmd.none )
+    in
     ( { game = Nothing
       , analysis = Nothing
       , selection = Nothing
@@ -115,8 +158,10 @@ init _ =
       , replay = History.end
       , thinking = True
       , error = Nothing
+      , origin = flags.origin
+      , online = online
       }
-    , Api.newGame GotGame
+    , Cmd.batch [ Api.newGame GotGame, onlineCmd ]
     )
 
 
@@ -148,6 +193,8 @@ type Msg
     | SetDelay String
     | AiTurn Int
     | ReplayTo Navigation
+    | GoOnline
+    | OnlineMsg Session.Msg
 
 
 type Navigation
@@ -160,6 +207,29 @@ type Navigation
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
+        GoOnline ->
+            ( { model | online = Just (Session.lobby model.origin) }, Cmd.none )
+
+        OnlineMsg Session.Leave ->
+            case model.online of
+                Just online ->
+                    Session.update Session.Leave online
+                        |> Tuple.second
+                        |> Cmd.map OnlineMsg
+                        |> Tuple.pair { model | online = Nothing }
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        OnlineMsg sub ->
+            case model.online of
+                Just online ->
+                    Session.update sub online
+                        |> Tuple.mapBoth (\next -> { model | online = Just next }) (Cmd.map OnlineMsg)
+
+                Nothing ->
+                    ( model, Cmd.none )
+
         NewGame ->
             ( { model
                 | thinking = True
@@ -497,6 +567,16 @@ humanToMove model game =
 
 view : Model -> Html Msg
 view model =
+    case model.online of
+        Just online ->
+            Html.map OnlineMsg (Session.view online)
+
+        Nothing ->
+            soloView model
+
+
+soloView : Model -> Html Msg
+soloView model =
     div [ class "app" ]
         [ headerView model
         , case model.error of
@@ -545,7 +625,9 @@ headerView model =
                 ]
              ]
                 ++ seatControls model
-                ++ [ button [ class "action", onClick NewGame, disabled model.thinking ] [ text "Nouvelle partie" ] ]
+                ++ [ button [ class "secondary", onClick GoOnline ] [ text "Jouer en ligne" ]
+                   , button [ class "action", onClick NewGame, disabled model.thinking ] [ text "Nouvelle partie" ]
+                   ]
             )
         ]
 

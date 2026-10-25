@@ -9,7 +9,12 @@ module Types exposing
     , Move
     , MoveAnalysis
     , Player
+    , SavedSeat
+    , SeatGrant
+    , SeatKind(..)
+    , SeatView
     , Selection
+    , SessionView
     , allColors
     )
 
@@ -111,4 +116,45 @@ type alias AiTurn =
 type alias Selection =
     { factory : Maybe Int
     , color : Color
+    }
+
+
+{-| Who plays a seat of a network session.
+-}
+type SeatKind
+    = Human
+    | Ai
+
+
+type alias SeatView =
+    { kind : SeatKind
+    , taken : Bool
+    , ready : Bool
+    }
+
+
+{-| A network session; `game` stays `Nothing` until every human is ready,
+`version` grows with every change.
+-}
+type alias SessionView =
+    { seats : List SeatView
+    , game : Maybe Game
+    , version : Int
+    }
+
+
+{-| The seat held in a session, `token` proving it to the server.
+-}
+type alias SavedSeat =
+    { code : String
+    , seat : Int
+    , token : String
+    }
+
+
+type alias SeatGrant =
+    { code : String
+    , seat : Int
+    , token : String
+    , session : SessionView
     }

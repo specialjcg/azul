@@ -12,7 +12,20 @@
   <div id="app"></div>
   <script src="elm.js"></script>
   <script>
-    const app = Elm.Main.init({ node: document.getElementById("app") });
+    const seatKey = "azul-seat";
+    let seat = null;
+    try { seat = JSON.parse(sessionStorage.getItem(seatKey)); } catch (_) {}
+    const app = Elm.Main.init({
+      node: document.getElementById("app"),
+      flags: { origin: location.origin, hash: location.hash, seat },
+    });
+    app.ports.saveSeat.subscribe((kept) => {
+      try {
+        if (kept) sessionStorage.setItem(seatKey, JSON.stringify(kept));
+        else sessionStorage.removeItem(seatKey);
+      } catch (_) {}
+      if (!kept && location.hash) history.replaceState(null, "", location.pathname + location.search);
+    });
     let worker;
     app.ports.localSearch.subscribe((request) => {
       if (!worker) {

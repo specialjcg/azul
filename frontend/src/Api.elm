@@ -1,10 +1,23 @@
-module Api exposing (aiMove, analyse, errorMessage, lostGameMessage, newGame, playMove)
+module Api exposing
+    ( aiMove
+    , analyse
+    , createSession
+    , errorMessage
+    , joinSession
+    , lostGameMessage
+    , newGame
+    , playMove
+    , playSessionMove
+    , readySession
+    , restartSession
+    , showSession
+    )
 
 import Decoders
 import Encoders
 import Http
 import Json.Encode as Encode
-import Types exposing (AiTurn, Analysis, Game, Move)
+import Types exposing (AiTurn, Analysis, Game, Move, SavedSeat, SeatGrant, SeatKind, SessionView)
 
 
 gameUrl : Game -> String -> String
@@ -46,6 +59,67 @@ analyse game simulations toMsg =
         , body = Http.jsonBody (Encoders.simulations simulations)
         , expect = Http.expectJson toMsg Decoders.analysis
         }
+
+
+sessionUrl : String -> String -> String
+sessionUrl code action =
+    "/api/sessions/" ++ code ++ action
+
+
+createSession : List SeatKind -> (Result Http.Error SeatGrant -> msg) -> Cmd msg
+createSession seats toMsg =
+    Http.post
+        { url = "/api/sessions"
+        , body = Http.jsonBody (Encoders.newSession seats)
+        , expect = Http.expectJson toMsg Decoders.seatGrant
+        }
+
+
+joinSession : String -> (Result Http.Error SeatGrant -> msg) -> Cmd msg
+joinSession code toMsg =
+    Http.post
+        { url = sessionUrl code "/join"
+        , body = Http.emptyBody
+        , expect = Http.expectJson toMsg Decoders.seatGrant
+        }
+
+
+showSession : String -> (Result Http.Error SessionView -> msg) -> Cmd msg
+showSession code toMsg =
+    Http.get
+        { url = sessionUrl code ""
+        , expect = Http.expectJson toMsg Decoders.sessionView
+        }
+
+
+{-| A request on behalf of `seat`, proven by its token.
+-}
+asSeat : SavedSeat -> String -> Http.Body -> (Result Http.Error SessionView -> msg) -> Cmd msg
+asSeat seat action body toMsg =
+    Http.request
+        { method = "POST"
+        , headers = [ Http.header "X-Seat-Token" seat.token ]
+        , url = sessionUrl seat.code action
+        , body = body
+        , expect = Http.expectJson toMsg Decoders.sessionView
+        , timeout = Nothing
+        , tracker = Nothing
+        }
+
+
+readySession : SavedSeat -> (Result Http.Error SessionView -> msg) -> Cmd msg
+readySession seat =
+    asSeat seat "/ready" Http.emptyBody
+
+
+playSessionMove : SavedSeat -> Move -> (Result Http.Error SessionView -> msg) -> Cmd msg
+playSessionMove seat chosen =
+    asSeat seat "/moves" (Http.jsonBody (Encoders.move chosen))
+
+
+restartSession : SavedSeat -> (Result Http.Error SessionView -> msg) -> Cmd msg
+restartSession seat =
+    asSeat seat "/restart" Http.emptyBody
 
 
 {-| The server keeps games in memory only, so a restart forgets them.

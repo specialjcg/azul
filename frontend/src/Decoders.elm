@@ -1,7 +1,7 @@
-module Decoders exposing (aiTurn, analysis, color, game, move)
+module Decoders exposing (aiTurn, analysis, color, game, move, savedSeat, seatGrant, sessionView)
 
 import Json.Decode as Decode exposing (Decoder)
-import Types exposing (AiTurn, Analysis, Cell, Color(..), Floor, Game, Line, Move, MoveAnalysis, Player)
+import Types exposing (AiTurn, Analysis, Cell, Color(..), Floor, Game, Line, Move, MoveAnalysis, Player, SavedSeat, SeatGrant, SeatKind(..), SeatView, SessionView)
 
 
 required : String -> Decoder a -> Decoder (a -> b) -> Decoder b
@@ -112,3 +112,53 @@ aiTurn =
         |> required "played" move
         |> required "analysis" analysis
         |> required "game" game
+
+
+seatKind : Decoder SeatKind
+seatKind =
+    Decode.string
+        |> Decode.andThen
+            (\name ->
+                case name of
+                    "human" ->
+                        Decode.succeed Human
+
+                    "ai" ->
+                        Decode.succeed Ai
+
+                    _ ->
+                        Decode.fail ("unknown seat kind " ++ name)
+            )
+
+
+seatView : Decoder SeatView
+seatView =
+    Decode.succeed SeatView
+        |> required "kind" seatKind
+        |> required "taken" Decode.bool
+        |> required "ready" Decode.bool
+
+
+sessionView : Decoder SessionView
+sessionView =
+    Decode.succeed SessionView
+        |> required "seats" (Decode.list seatView)
+        |> required "game" (Decode.nullable game)
+        |> required "version" Decode.int
+
+
+seatGrant : Decoder SeatGrant
+seatGrant =
+    Decode.succeed SeatGrant
+        |> required "code" Decode.string
+        |> required "seat" Decode.int
+        |> required "token" Decode.string
+        |> required "session" sessionView
+
+
+savedSeat : Decoder SavedSeat
+savedSeat =
+    Decode.succeed SavedSeat
+        |> required "code" Decode.string
+        |> required "seat" Decode.int
+        |> required "token" Decode.string
