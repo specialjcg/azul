@@ -118,6 +118,6 @@ mod tests {
     fn random_playout_returns_a_game_result() {
         let value = Playout::random(3).evaluate(Game::new(4), &[]).value;
 
-        assert!([0.0, 0.5, 1.0].contains(&value.for_player(PlayerId::First)));
+        assert!([0.0, 0.5, 1.0].contains(&value.for_player(PlayerId::FIRST)));
     }
 }

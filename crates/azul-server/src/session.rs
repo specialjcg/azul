@@ -254,10 +254,7 @@ impl Session {
 
 /// Seat of `player`: 0 for the first player.
 const fn seat_index(player: PlayerId) -> usize {
-    match player {
-        PlayerId::First => 0,
-        PlayerId::Second => 1,
-    }
+    player.index()
 }
 
 /// A session as clients see it, tokens left out.

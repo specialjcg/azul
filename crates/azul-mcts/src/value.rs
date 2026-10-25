@@ -13,8 +13,8 @@ impl Value {
     #[must_use]
     pub const fn from_outcome(outcome: Outcome) -> Self {
         match outcome {
-            Outcome::Winner(PlayerId::First) => Self(WIN),
-            Outcome::Winner(PlayerId::Second) => Self(LOSS),
+            Outcome::Winner(player) if player.index() == PlayerId::FIRST.index() => Self(WIN),
+            Outcome::Winner(_) => Self(LOSS),
             Outcome::Draw => Self(DRAW),
         }
     }
@@ -28,9 +28,10 @@ impl Value {
     /// Expected result from `player`'s point of view.
     #[must_use]
     pub const fn for_player(self, player: PlayerId) -> f64 {
-        match player {
-            PlayerId::First => self.0,
-            PlayerId::Second => WIN - self.0,
+        if player.index() == PlayerId::FIRST.index() {
+            self.0
+        } else {
+            WIN - self.0
         }
     }
 }
@@ -41,24 +42,24 @@ mod tests {
 
     #[test]
     fn win_is_one_for_winner_and_zero_for_loser() {
-        let value = Value::from_outcome(Outcome::Winner(PlayerId::Second));
+        let value = Value::from_outcome(Outcome::Winner(PlayerId::SECOND));
 
-        assert_eq!(value.for_player(PlayerId::Second), WIN);
-        assert_eq!(value.for_player(PlayerId::First), LOSS);
+        assert_eq!(value.for_player(PlayerId::SECOND), WIN);
+        assert_eq!(value.for_player(PlayerId::FIRST), LOSS);
     }
 
     #[test]
     fn draw_is_half_for_both() {
         let value = Value::from_outcome(Outcome::Draw);
 
-        assert_eq!(value.for_player(PlayerId::First), DRAW);
-        assert_eq!(value.for_player(PlayerId::Second), DRAW);
+        assert_eq!(value.for_player(PlayerId::FIRST), DRAW);
+        assert_eq!(value.for_player(PlayerId::SECOND), DRAW);
     }
 
     #[test]
     fn estimate_is_clamped_to_unit_interval() {
         assert_eq!(
-            Value::for_first_player(1.7).for_player(PlayerId::First),
+            Value::for_first_player(1.7).for_player(PlayerId::FIRST),
             WIN
         );
     }

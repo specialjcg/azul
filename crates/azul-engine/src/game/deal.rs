@@ -23,6 +23,9 @@ pub enum DealError {
     /// Moves were already played this round, or the game is over.
     #[error("a deal replaces a round before its first move")]
     RoundUnderway,
+    /// Deals are recorded for two-player games only.
+    #[error("a deal replaces the round of a two-player game")]
+    NotTwoPlayers,
     /// The deal does not hold the tiles the boards leave out.
     #[error("deal holds {dealt} {color:?} tiles, the boards leave {expected}")]
     TileCountMismatch {
@@ -43,6 +46,9 @@ impl Game {
     /// When the round is underway, or when the deal and the boards do not
     /// add up to every tile of the game.
     pub fn redeal(&mut self, deal: Deal) -> Result<(), DealError> {
+        if self.player_count != 2 {
+            return Err(DealError::NotTwoPlayers);
+        }
         if self.outcome.is_some() || !self.table.is_fresh() {
             return Err(DealError::RoundUnderway);
         }

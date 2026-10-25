@@ -134,9 +134,10 @@ impl Evaluator for NetworkEvaluator {
 
 fn from_prediction(request: &LeafRequest, mover_value: f32, logits: &[f32]) -> Evaluation {
     let mover_value = f64::from(mover_value);
-    let first_player_value = match request.game.current_player() {
-        PlayerId::First => mover_value,
-        PlayerId::Second => 1.0 - mover_value,
+    let first_player_value = if request.game.current_player() == PlayerId::FIRST {
+        mover_value
+    } else {
+        1.0 - mover_value
     };
     Evaluation {
         value: Value::for_first_player(first_player_value),
@@ -227,7 +228,7 @@ mod tests {
 
         let evaluation = evaluator.evaluate(game, &[]);
 
-        let for_mover = evaluation.value.for_player(PlayerId::Second);
+        let for_mover = evaluation.value.for_player(PlayerId::SECOND);
         assert!((for_mover - f64::from(raw[0])).abs() < 1e-6);
     }
 
@@ -258,8 +259,8 @@ mod tests {
         assert_eq!(batched.len(), requests.len());
         for (request, batched) in requests.iter().zip(&batched) {
             let single = evaluator.evaluate(request.game.clone(), &request.moves);
-            let value_gap = (single.value.for_player(PlayerId::First)
-                - batched.value.for_player(PlayerId::First))
+            let value_gap = (single.value.for_player(PlayerId::FIRST)
+                - batched.value.for_player(PlayerId::FIRST))
             .abs();
             assert!(value_gap < 1e-5, "value gap {value_gap}");
             assert_eq!(single.priors.len(), batched.priors.len());
@@ -281,8 +282,8 @@ mod tests {
             .zip(half.evaluate_batch(&requests));
 
         for (one, other) in pairs {
-            let value_gap = (one.value.for_player(PlayerId::First)
-                - other.value.for_player(PlayerId::First))
+            let value_gap = (one.value.for_player(PlayerId::FIRST)
+                - other.value.for_player(PlayerId::FIRST))
             .abs();
             assert!(value_gap < HALF_TOLERANCE, "value gap {value_gap}");
             for (one, other) in one.priors.iter().zip(&other.priors) {

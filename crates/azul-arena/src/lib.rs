@@ -63,12 +63,8 @@ impl MatchResult {
 /// Panics if an agent returns no move or an illegal one, which is a bug.
 pub fn play_game(seats: [&mut dyn Agent; 2], seed: u64) -> Outcome {
     let mut game = Game::new(seed);
-    let [first, second] = seats;
     while game.outcome().is_none() {
-        let agent: &mut dyn Agent = match game.current_player() {
-            PlayerId::First => first,
-            PlayerId::Second => second,
-        };
+        let agent = &mut *seats[game.current_player().index()];
         let chosen = agent.choose(&game).expect("game is not over");
         game.play(chosen).expect("agents play legal moves");
     }
@@ -116,9 +112,10 @@ fn play_seeded_game(
     let contender_agent: &mut dyn Agent = contender_agent.as_mut();
     let opponent_agent: &mut dyn Agent = opponent_agent.as_mut();
     let contender_seat = contender_seat(seed);
-    let seats = match contender_seat {
-        PlayerId::First => [contender_agent, opponent_agent],
-        PlayerId::Second => [opponent_agent, contender_agent],
+    let seats = if contender_seat == PlayerId::FIRST {
+        [contender_agent, opponent_agent]
+    } else {
+        [opponent_agent, contender_agent]
     };
     GameResult::new(play_game(seats, deal_seed(seed)), contender_seat)
 }
@@ -133,9 +130,9 @@ pub const fn deal_seed(game: u64) -> u64 {
 /// Seat of the contender in game `game`: first in even games.
 const fn contender_seat(game: u64) -> PlayerId {
     if game.is_multiple_of(2) {
-        PlayerId::First
+        PlayerId::FIRST
     } else {
-        PlayerId::Second
+        PlayerId::SECOND
     }
 }
 
@@ -215,8 +212,8 @@ mod tests {
     fn games_of_a_pair_share_their_deal_and_swap_seats() {
         assert_eq!(deal_seed(6), deal_seed(7));
         assert_ne!(deal_seed(7), deal_seed(8));
-        assert_eq!(contender_seat(6), PlayerId::First);
-        assert_eq!(contender_seat(7), PlayerId::Second);
+        assert_eq!(contender_seat(6), PlayerId::FIRST);
+        assert_eq!(contender_seat(7), PlayerId::SECOND);
     }
 
     #[test]

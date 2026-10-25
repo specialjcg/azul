@@ -217,15 +217,15 @@ impl GameView {
                 Some(Outcome::Winner(player)) => Some(seat(player)),
                 Some(Outcome::Draw) | None => None,
             },
-            factories: FactoryId::ALL
+            factories: FactoryId::ALL[..game.factory_count()]
                 .iter()
                 .map(|&id| tile_list(game.tiles(Source::Factory(id))))
                 .collect(),
             center: tile_list(game.tiles(Source::Center)),
             first_player_token_in_center: game.is_first_player_token_in_center(),
-            players: [PlayerId::First, PlayerId::Second]
-                .iter()
-                .map(|&player| game.board(player).into())
+            players: game
+                .players()
+                .map(|player| game.board(player).into())
                 .collect(),
             legal_moves: game.legal_moves().into_iter().map(Into::into).collect(),
         }
@@ -279,11 +279,8 @@ impl From<&SearchReport> for AnalysisView {
     }
 }
 
-const fn seat(player: PlayerId) -> u8 {
-    match player {
-        PlayerId::First => 0,
-        PlayerId::Second => 1,
-    }
+fn seat(player: PlayerId) -> u8 {
+    u8::from(player)
 }
 
 fn tile_list(tiles: &TileCounts) -> Vec<ColorView> {
@@ -323,9 +320,9 @@ mod tests {
     }
 
     #[test]
-    fn a_sixth_factory_is_out_of_board() {
+    fn a_tenth_factory_is_out_of_board() {
         let view = MoveView {
-            factory: Some(5),
+            factory: Some(9),
             color: ColorView::Red,
             line: Some(0),
         };

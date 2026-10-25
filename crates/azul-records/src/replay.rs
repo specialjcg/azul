@@ -158,13 +158,10 @@ fn check_end(game: &Game, record: &FaienceGame) -> Result<(), ReplayError> {
     Ok(())
 }
 
-const PLAYERS: [PlayerId; 2] = [PlayerId::First, PlayerId::Second];
+const PLAYERS: [PlayerId; 2] = [PlayerId::FIRST, PlayerId::SECOND];
 
-const fn seat_of(player: PlayerId) -> u8 {
-    match player {
-        PlayerId::First => 0,
-        PlayerId::Second => 1,
-    }
+fn seat_of(player: PlayerId) -> u8 {
+    u8::from(player)
 }
 
 impl Replay {
@@ -222,7 +219,7 @@ mod tests {
         let replayed = replay(&fixture()).expect("record replays");
 
         assert_eq!(replayed.moves.len(), 52);
-        let scores = [PlayerId::First, PlayerId::Second]
+        let scores = [PlayerId::FIRST, PlayerId::SECOND]
             .map(|player| replayed.end.board(player).score().value());
         assert_eq!(scores, [48, 64]);
     }
@@ -281,7 +278,7 @@ mod tests {
     fn moves_of_excluded_players_teach_only_the_value() {
         let replayed = replay(&fixture()).expect("record replays");
 
-        let samples = replayed.samples(|mover| mover == PlayerId::Second);
+        let samples = replayed.samples(|mover| mover == PlayerId::SECOND);
 
         assert_eq!(samples[0].policy.iter().sum::<f32>(), 0.0);
         assert_eq!(samples[0].value, 0.0);

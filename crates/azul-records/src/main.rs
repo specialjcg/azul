@@ -102,9 +102,9 @@ fn collect_record(record: &FaienceGame, collected: &mut Collected) {
     match replay(record) {
         Ok(replayed) => {
             let human = if record.human_seat == 0 {
-                PlayerId::First
+                PlayerId::FIRST
             } else {
-                PlayerId::Second
+                PlayerId::SECOND
             };
             let policy_source = collected.policy_source;
             collected.games.push(

@@ -3,19 +3,33 @@ use crate::{Color, Row};
 /// Number of factories in a two-player game.
 pub const FACTORY_COUNT: usize = 5;
 
-/// A factory index, guaranteed to be in `0..5`.
+/// Number of factories in a four-player game, the most a game has.
+pub const MAX_FACTORY_COUNT: usize = 9;
+
+/// A factory index, guaranteed to be in `0..9`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FactoryId(u8);
 
 impl FactoryId {
-    /// Every factory.
-    pub const ALL: [Self; FACTORY_COUNT] = [Self(0), Self(1), Self(2), Self(3), Self(4)];
+    /// Every factory a game may have, in order; a game uses the first
+    /// [`Game::factory_count`](crate::Game::factory_count).
+    pub const ALL: [Self; MAX_FACTORY_COUNT] = [
+        Self(0),
+        Self(1),
+        Self(2),
+        Self(3),
+        Self(4),
+        Self(5),
+        Self(6),
+        Self(7),
+        Self(8),
+    ];
 
-    /// Parses a factory index, rejecting values outside `0..5`.
+    /// Parses a factory index, rejecting values outside `0..9`.
     #[must_use]
     pub fn new(index: u8) -> Option<Self> {
-        (usize::from(index) < FACTORY_COUNT).then_some(Self(index))
+        (usize::from(index) < MAX_FACTORY_COUNT).then_some(Self(index))
     }
 
     /// Zero-based index of this factory.

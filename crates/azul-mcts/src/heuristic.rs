@@ -15,7 +15,7 @@ pub fn position_value(game: &Game) -> Value {
         let board = game.board(player);
         i32::from(board.score().value()) + i32::from(board.wall().end_bonus())
     };
-    value_of_lead(projected_score(PlayerId::First) - projected_score(PlayerId::Second))
+    value_of_lead(projected_score(PlayerId::FIRST) - projected_score(PlayerId::SECOND))
 }
 
 /// Logistic map from the first player's projected lead to a win estimate.
@@ -30,20 +30,20 @@ mod tests {
     #[test]
     fn even_position_is_worth_half() {
         assert_eq!(
-            position_value(&Game::new(1)).for_player(PlayerId::First),
+            position_value(&Game::new(1)).for_player(PlayerId::FIRST),
             0.5
         );
     }
 
     #[test]
     fn leader_is_favoured() {
-        assert!(value_of_lead(5).for_player(PlayerId::First) > 0.5);
+        assert!(value_of_lead(5).for_player(PlayerId::FIRST) > 0.5);
     }
 
     #[test]
     fn lead_is_symmetric_between_players() {
-        let ahead = value_of_lead(8).for_player(PlayerId::First);
-        let behind = value_of_lead(-8).for_player(PlayerId::Second);
+        let ahead = value_of_lead(8).for_player(PlayerId::FIRST);
+        let behind = value_of_lead(-8).for_player(PlayerId::SECOND);
 
         assert!((ahead - behind).abs() < 1e-12);
     }

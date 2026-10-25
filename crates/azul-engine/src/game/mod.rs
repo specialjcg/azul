@@ -1,12 +1,10 @@
-//! A full two-player game: drafting turns, end of round, end of game.
+//! A full game of two to four players: drafting turns, end of round, end of game.
 
 mod deal;
 mod supply;
 mod table;
 
 pub use deal::{Deal, DealError};
-
-use std::cmp::Ordering;
 
 use thiserror::Error;
 
@@ -15,32 +13,53 @@ use crate::{Color, Destination, Move, Row, Source, TileCounts};
 use supply::Supply;
 use table::Table;
 
-/// One of the two players.
+/// Most players a game has.
+pub const MAX_PLAYER_COUNT: usize = 4;
+
+/// One of the players, numbered from 0 in turn order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum PlayerId {
-    /// The player who starts the game.
-    First,
-    /// The other player.
-    Second,
-}
+#[cfg_attr(feature = "serde", serde(try_from = "u8"))]
+pub struct PlayerId(u8);
 
 impl PlayerId {
-    /// The opponent.
+    /// The player who starts the game.
+    pub const FIRST: Self = Self(0);
+    /// The player after the first.
+    pub const SECOND: Self = Self(1);
+
+    /// The player at `index` in turn order, rejecting values outside `0..4`.
     #[must_use]
-    pub const fn opponent(self) -> Self {
-        match self {
-            Self::First => Self::Second,
-            Self::Second => Self::First,
-        }
+    pub fn new(index: u8) -> Option<Self> {
+        (usize::from(index) < MAX_PLAYER_COUNT).then_some(Self(index))
     }
 
-    const fn index(self) -> usize {
-        self as usize
+    /// The opponent, in a two-player game.
+    #[must_use]
+    pub const fn opponent(self) -> Self {
+        Self(self.0 ^ 1)
+    }
+
+    /// Zero-based place of this player in turn order.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
     }
 }
 
-const PLAYER_COUNT: usize = 2;
+impl From<PlayerId> for u8 {
+    fn from(player: PlayerId) -> Self {
+        player.0
+    }
+}
+
+impl TryFrom<u8> for PlayerId {
+    type Error = String;
+
+    fn try_from(index: u8) -> Result<Self, Self::Error> {
+        Self::new(index).ok_or_else(|| format!("no player {index}"))
+    }
+}
 
 /// Final result of a game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -48,7 +67,7 @@ const PLAYER_COUNT: usize = 2;
 pub enum Outcome {
     /// One player won (on score, then on complete rows).
     Winner(PlayerId),
-    /// Same score and same number of complete rows.
+    /// Several players share the best score and the most complete rows.
     Draw,
 }
 
@@ -70,7 +89,9 @@ pub enum IllegalMove {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Game {
-    boards: [PlayerBoard; PLAYER_COUNT],
+    /// One board per seat; only the first `player_count` are in play.
+    boards: [PlayerBoard; MAX_PLAYER_COUNT],
+    player_count: u8,
     table: Table,
     supply: Supply,
     current_player: PlayerId,
@@ -82,21 +103,52 @@ pub struct Game {
 }
 
 impl Game {
-    /// Starts a game whose every draw is determined by `seed`.
+    /// Starts a two-player game whose every draw is determined by `seed`.
     #[must_use]
     pub fn new(seed: u64) -> Self {
+        Self::start(2, seed)
+    }
+
+    /// Starts a game of `players`, from two to four, whose every draw is
+    /// determined by `seed`. Two players share 5 factories, three 7, four 9.
+    #[must_use]
+    pub fn with_players(players: u8, seed: u64) -> Option<Self> {
+        (2..=4)
+            .contains(&players)
+            .then(|| Self::start(players, seed))
+    }
+
+    fn start(players: u8, seed: u64) -> Self {
         let mut supply = Supply::new(seed);
-        let mut table = Table::default();
+        let mut table = Table::new(2 * players + 1);
         table.refill(&mut supply);
         Self {
-            boards: [PlayerBoard::default(); PLAYER_COUNT],
+            boards: [PlayerBoard::default(); MAX_PLAYER_COUNT],
+            player_count: players,
             table,
             supply,
-            current_player: PlayerId::First,
-            next_round_first_player: PlayerId::First,
+            current_player: PlayerId::FIRST,
+            next_round_first_player: PlayerId::FIRST,
             round: 1,
             outcome: None,
         }
+    }
+
+    /// Number of players.
+    #[must_use]
+    pub const fn player_count(&self) -> usize {
+        self.player_count as usize
+    }
+
+    /// Every player, in turn order.
+    pub fn players(&self) -> impl Iterator<Item = PlayerId> + use<> {
+        (0..self.player_count).map(PlayerId)
+    }
+
+    /// Number of factories in play: the first ones of [`FactoryId::ALL`](crate::FactoryId::ALL).
+    #[must_use]
+    pub const fn factory_count(&self) -> usize {
+        self.table.factory_count()
     }
 
     /// Player whose turn it is.
@@ -190,7 +242,7 @@ impl Game {
         if self.table.is_empty() {
             self.end_round();
         } else {
-            self.current_player = player.opponent();
+            self.current_player = PlayerId((player.0 + 1) % self.player_count);
         }
         Ok(())
     }
@@ -212,17 +264,22 @@ impl Game {
         Ok(())
     }
 
+    fn boards_in_play(&mut self) -> &mut [PlayerBoard] {
+        &mut self.boards[..usize::from(self.player_count)]
+    }
+
     fn end_round(&mut self) {
-        for board in &mut self.boards {
+        let in_play = usize::from(self.player_count);
+        for board in &mut self.boards[..in_play] {
             let mut discarded = board.tile_wall();
             self.supply.discard(&mut discarded);
         }
         if self
-            .boards
+            .boards_in_play()
             .iter()
             .any(|board| board.wall().has_complete_row())
         {
-            for board in &mut self.boards {
+            for board in self.boards_in_play() {
                 board.apply_end_bonus();
             }
             self.outcome = Some(self.decide_outcome());
@@ -239,10 +296,13 @@ impl Game {
             let board = self.board(player);
             (board.score(), board.wall().complete_row_count())
         };
-        match ranking(PlayerId::First).cmp(&ranking(PlayerId::Second)) {
-            Ordering::Greater => Outcome::Winner(PlayerId::First),
-            Ordering::Less => Outcome::Winner(PlayerId::Second),
-            Ordering::Equal => Outcome::Draw,
+        let best = self.players().map(ranking).max();
+        let mut leaders = self
+            .players()
+            .filter(|&player| Some(ranking(player)) == best);
+        match (leaders.next(), leaders.next()) {
+            (Some(winner), None) => Outcome::Winner(winner),
+            _ => Outcome::Draw,
         }
     }
 }
@@ -292,7 +352,7 @@ mod tests {
     fn new_game_fills_factories_and_first_player_starts() {
         let game = Game::new(5);
 
-        assert_eq!(game.current_player(), PlayerId::First);
+        assert_eq!(game.current_player(), PlayerId::FIRST);
         assert_eq!(
             usize::from(game.tiles(first_factory()).total()),
             table::TILES_PER_FACTORY
@@ -424,7 +484,7 @@ mod tests {
 
         game.play(chosen).expect("legal move");
 
-        assert_eq!(game.current_player(), PlayerId::Second);
+        assert_eq!(game.current_player(), PlayerId::SECOND);
     }
 
     #[test]
@@ -434,7 +494,7 @@ mod tests {
         assert!(game.outcome().is_some());
         assert!(game.legal_moves().is_empty());
         assert!(
-            [PlayerId::First, PlayerId::Second]
+            [PlayerId::FIRST, PlayerId::SECOND]
                 .into_iter()
                 .any(|player| game.board(player).wall().has_complete_row())
         );
@@ -486,7 +546,7 @@ mod tests {
         let mut round_changes = 0;
 
         play_random_game(37, |game| {
-            let holder_now = [PlayerId::First, PlayerId::Second]
+            let holder_now = [PlayerId::FIRST, PlayerId::SECOND]
                 .into_iter()
                 .find(|&player| game.board(player).floor().has_first_player_token());
             if let (Some(holder), None, None) = (token_holder, holder_now, game.outcome()) {
@@ -504,28 +564,26 @@ mod tests {
         let mut game = Game::new(41);
         let mut almost_complete_row = board_with_wall(&first_row_cells()[..4]);
         almost_complete_row.receive(Color::White, 1, Destination::PatternLine(Row::ALL[0]));
-        game.boards[PlayerId::First.index()] = almost_complete_row;
+        game.boards[PlayerId::FIRST.index()] = almost_complete_row;
 
         game.end_round();
 
         // Row of five scores 1 + 2 + 3 + 4 + 5, plus 2 for the complete row.
-        assert_eq!(game.board(PlayerId::First).score().value(), 17);
-        assert_eq!(game.outcome(), Some(Outcome::Winner(PlayerId::First)));
+        assert_eq!(game.board(PlayerId::FIRST).score().value(), 17);
+        assert_eq!(game.outcome(), Some(Outcome::Winner(PlayerId::FIRST)));
     }
 
     #[test]
     fn score_tie_goes_to_player_with_more_complete_rows() {
         let mut game = Game::new(43);
-        game.boards = [
-            board_with_wall(&first_column_cells()),
-            board_with_wall(&first_row_cells()),
-        ];
+        game.boards[0] = board_with_wall(&first_column_cells());
+        game.boards[1] = board_with_wall(&first_row_cells());
 
         assert_eq!(
-            game.board(PlayerId::First).score(),
-            game.board(PlayerId::Second).score()
+            game.board(PlayerId::FIRST).score(),
+            game.board(PlayerId::SECOND).score()
         );
-        assert_eq!(game.decide_outcome(), Outcome::Winner(PlayerId::Second));
+        assert_eq!(game.decide_outcome(), Outcome::Winner(PlayerId::SECOND));
     }
 
     /// Plays the first legal move until a new round starts.
@@ -597,10 +655,162 @@ mod tests {
         assert_ne!(game.table, copy.table);
     }
 
+    /// Plays uniformly random legal moves in a game of `players` until it ends.
+    fn play_random_game_of(players: u8, seed: u64, mut after_each_move: impl FnMut(&Game)) -> Game {
+        let mut game = Game::with_players(players, seed).expect("valid player count");
+        let mut chooser = ChaCha8Rng::seed_from_u64(seed);
+        for _ in 0..MOVE_LIMIT {
+            let moves = game.legal_moves();
+            let Some(&chosen) = moves.get(random_index(&mut chooser, moves.len())) else {
+                break;
+            };
+            game.play(chosen).expect("legal moves are playable");
+            after_each_move(&game);
+        }
+        game
+    }
+
+    #[test]
+    fn two_three_and_four_players_get_five_seven_and_nine_factories() {
+        let factory_counts: Vec<_> = (2..=4)
+            .map(|players| Game::with_players(players, 61).map(|game| game.factory_count()))
+            .collect();
+
+        assert_eq!(factory_counts, vec![Some(5), Some(7), Some(9)]);
+    }
+
+    #[test]
+    fn games_take_two_to_four_players() {
+        assert!(Game::with_players(1, 61).is_none());
+        assert!(Game::with_players(5, 61).is_none());
+        assert_eq!(Game::with_players(2, 61), Some(Game::new(61)));
+    }
+
+    #[test]
+    fn every_factory_of_a_four_player_game_is_dealt() {
+        let game = Game::with_players(4, 67).expect("valid player count");
+
+        for factory_id in &FactoryId::ALL[..game.factory_count()] {
+            assert_eq!(
+                usize::from(game.tiles(Source::Factory(*factory_id)).total()),
+                table::TILES_PER_FACTORY
+            );
+        }
+    }
+
+    #[test]
+    fn moves_come_only_from_the_factories_in_play() {
+        let game = Game::with_players(3, 71).expect("valid player count");
+
+        assert!(game.legal_moves().iter().all(|chosen| match chosen.source {
+            Source::Factory(factory_id) => factory_id.index() < 7,
+            Source::Center => true,
+        }));
+    }
+
+    #[test]
+    fn turns_go_round_every_player() {
+        let mut game = Game::with_players(3, 73).expect("valid player count");
+        let mut turns = vec![game.current_player()];
+
+        for _ in 0..3 {
+            let chosen = game.legal_moves()[0];
+            game.play(chosen).expect("legal move");
+            turns.push(game.current_player());
+        }
+
+        let players: Vec<_> = game.players().collect();
+        assert_eq!(players.len(), 3);
+        assert_eq!(turns, [players.clone(), vec![players[0]]].concat());
+    }
+
+    #[test]
+    fn four_player_game_ends_with_every_tile_kept() {
+        let game = play_random_game_of(4, 79, |game| assert_eq!(tile_count(game), TOTAL_TILES));
+
+        assert!(game.outcome().is_some());
+        assert!(
+            game.players()
+                .any(|player| game.board(player).wall().has_complete_row())
+        );
+    }
+
+    #[test]
+    fn highest_score_of_three_players_wins() {
+        let mut game = Game::with_players(3, 83).expect("valid player count");
+        let third = game.players().nth(2).expect("three players");
+        game.boards[third.index()] = board_with_wall(&first_row_cells()[..3]);
+
+        assert_eq!(game.decide_outcome(), Outcome::Winner(third));
+    }
+
+    #[test]
+    fn score_tie_among_three_goes_to_more_complete_rows() {
+        let mut game = Game::with_players(3, 89).expect("valid player count");
+        game.boards[0] = board_with_wall(&first_row_cells());
+        game.boards[2] = board_with_wall(&first_column_cells());
+
+        assert_eq!(game.decide_outcome(), Outcome::Winner(PlayerId::FIRST));
+    }
+
+    #[test]
+    fn leaders_tied_on_score_and_rows_share_the_game() {
+        let mut game = Game::with_players(3, 97).expect("valid player count");
+        game.boards[1] = board_with_wall(&first_row_cells()[..2]);
+        game.boards[2] = board_with_wall(&first_row_cells()[..2]);
+
+        assert_eq!(game.decide_outcome(), Outcome::Draw);
+    }
+
+    #[test]
+    fn players_are_numbered_from_zero_to_three() {
+        assert_eq!(PlayerId::new(0), Some(PlayerId::FIRST));
+        assert_eq!(PlayerId::new(1), Some(PlayerId::SECOND));
+        assert_eq!(PlayerId::new(3).map(PlayerId::index), Some(3));
+        assert_eq!(PlayerId::new(4), None);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn players_serialize_as_their_number() {
+        assert_eq!(
+            serde_json::to_string(&PlayerId::SECOND).expect("players serialize"),
+            "1"
+        );
+        assert!(serde_json::from_str::<PlayerId>("4").is_err());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn serialized_four_player_game_comes_back() {
+        let mut original = Game::with_players(4, 101).expect("valid player count");
+        let opening = original.legal_moves()[0];
+        original.play(opening).expect("legal move");
+        let json = serde_json::to_string(&original).expect("games serialize");
+        let mut copy: Game = serde_json::from_str(&json).expect("games deserialize");
+
+        original.reseed(3);
+        copy.reseed(3);
+
+        assert_eq!(copy, original);
+    }
+
+    #[test]
+    fn deal_is_refused_beyond_two_players() {
+        let mut game = Game::with_players(3, 103).expect("valid player count");
+
+        assert_eq!(game.redeal(Deal::default()), Err(DealError::NotTwoPlayers));
+    }
+
     proptest::proptest! {
         #[test]
         fn tiles_are_never_created_nor_lost(seed in proptest::prelude::any::<u64>()) {
             play_random_game(seed, |game| assert_eq!(tile_count(game), TOTAL_TILES));
+        }
+
+        #[test]
+        fn tiles_are_kept_at_any_player_count(players in 2u8..=4, seed in proptest::prelude::any::<u64>()) {
+            play_random_game_of(players, seed, |game| assert_eq!(tile_count(game), TOTAL_TILES));
         }
     }
 }

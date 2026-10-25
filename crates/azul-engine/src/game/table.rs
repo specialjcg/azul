@@ -1,5 +1,5 @@
 use super::supply::Supply;
-use crate::{Color, FACTORY_COUNT, FactoryId, Source, TileCounts};
+use crate::{Color, FACTORY_COUNT, FactoryId, MAX_FACTORY_COUNT, Source, TileCounts};
 
 pub(crate) const TILES_PER_FACTORY: usize = 4;
 
@@ -11,19 +11,43 @@ pub(crate) struct Taken {
 }
 
 /// Factories, center, and whether the first player token is still in the center.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+/// Only the first `factory_count` factories are in play; the others stay empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Table {
-    factories: [TileCounts; FACTORY_COUNT],
+    factories: [TileCounts; MAX_FACTORY_COUNT],
+    factory_count: u8,
     center: TileCounts,
     has_first_player_token: bool,
 }
 
 impl Table {
+    /// An empty table of `factory_count` factories, at most [`MAX_FACTORY_COUNT`].
+    pub(crate) fn new(factory_count: u8) -> Self {
+        debug_assert!(usize::from(factory_count) <= MAX_FACTORY_COUNT);
+        Self {
+            factories: [TileCounts::default(); MAX_FACTORY_COUNT],
+            factory_count,
+            center: TileCounts::default(),
+            has_first_player_token: false,
+        }
+    }
+
+    /// Number of factories in play.
+    pub(crate) const fn factory_count(&self) -> usize {
+        self.factory_count as usize
+    }
+
+    /// The factories in play.
+    fn factory_ids(&self) -> &'static [FactoryId] {
+        &FactoryId::ALL[..self.factory_count()]
+    }
+
     /// Fills each factory with four tiles and puts the token back in the center.
     pub(crate) fn refill(&mut self, supply: &mut Supply) {
         debug_assert!(self.is_empty(), "refilling a table that still has tiles");
-        for factory in &mut self.factories {
+        let in_play = self.factory_count();
+        for factory in &mut self.factories[..in_play] {
             for color in std::iter::from_fn(|| supply.draw()).take(TILES_PER_FACTORY) {
                 factory.add(color, 1);
             }
@@ -31,9 +55,11 @@ impl Table {
         self.has_first_player_token = true;
     }
 
-    /// Puts `factories` out, the center empty but for the token.
+    /// Puts the factories of a two-player game out, the center empty but for
+    /// the token.
     pub(crate) fn deal(&mut self, factories: [TileCounts; FACTORY_COUNT]) {
-        self.factories = factories;
+        debug_assert_eq!(self.factory_count(), FACTORY_COUNT);
+        self.factories[..FACTORY_COUNT].copy_from_slice(&factories);
         self.center = TileCounts::default();
         self.has_first_player_token = true;
     }
@@ -63,9 +89,9 @@ impl Table {
 
     /// Every non-empty (source, color) pair.
     pub(crate) fn picks(&self) -> impl Iterator<Item = (Source, Color)> + '_ {
-        FactoryId::ALL
-            .into_iter()
-            .map(Source::Factory)
+        self.factory_ids()
+            .iter()
+            .map(|&factory_id| Source::Factory(factory_id))
             .chain(std::iter::once(Source::Center))
             .flat_map(|source| {
                 self.tiles(source)
@@ -114,7 +140,7 @@ mod tests {
     }
 
     fn refilled_table() -> Table {
-        let mut table = Table::default();
+        let mut table = Table::new(5);
         table.refill(&mut Supply::new(3));
         table
     }
@@ -123,7 +149,7 @@ mod tests {
     fn refill_puts_four_tiles_on_each_factory_and_token_in_center() {
         let table = refilled_table();
 
-        for factory_id in FactoryId::ALL {
+        for &factory_id in table.factory_ids() {
             assert_eq!(
                 usize::from(table.tiles(Source::Factory(factory_id)).total()),
                 TILES_PER_FACTORY
@@ -157,7 +183,7 @@ mod tests {
     #[test]
     fn first_taker_from_center_gets_the_token_once() {
         let mut table = refilled_table();
-        for factory_id in FactoryId::ALL {
+        for &factory_id in table.factory_ids() {
             let color = table.tiles(Source::Factory(factory_id)).colors().next();
             table.take(Source::Factory(factory_id), color.expect("factory is full"));
         }
@@ -183,7 +209,8 @@ mod tests {
 
         let picks: Vec<_> = table.picks().collect();
 
-        let expected: usize = FactoryId::ALL
+        let expected: usize = table
+            .factory_ids()
             .iter()
             .map(|&factory_id| table.tiles(Source::Factory(factory_id)).colors().count())
             .sum();
