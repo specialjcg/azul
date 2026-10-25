@@ -13,6 +13,10 @@ RestartSec=5
 Environment=RUST_LOG=info
 # One shared vCPU without AVX2: about 75 ms per simulation.
 Environment=AZUL_MAX_SIMULATIONS=60
+# Accounts of eigenplay: JWT_SECRET, the secret of its login, copied by
+# install.sh; without it every player is a guest.
+EnvironmentFile=-/etc/azul/secrets.env
+Environment=AUTH_COOKIE_DOMAIN=.eigenplay.com
 
 # The VPS has 1 vCPU and 1 GB shared with the other games: searches yield.
 CPUWeight=50

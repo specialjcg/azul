@@ -3,7 +3,8 @@
 # and nginx-azul.conf: prepares azul.eigenplay.com. Rerunning it changes
 # nothing already done.
 #   1. system user azul, /opt/azul/{data,static};
-#   2. systemd unit, enabled (deploy.yml starts it with the binary);
+#   2. systemd unit, enabled (deploy.yml starts it with the binary), and
+#      the JWT secret of the eigenplay login (Take It Easy), copied alone;
 #   3. nginx site;
 #   4. route azul.eigenplay.com -> nginx in the locally managed cloudflared
 #      config, and its DNS record. With SSH_ROUTE=<hostname>, also routes
@@ -24,6 +25,10 @@ chown -R azul:azul /opt/azul
 chmod 755 /opt/azul /opt/azul/static
 
 log "systemd unit"
+if [ ! -f /etc/azul/secrets.env ] && [ -f /etc/takeitasy/secrets.env ]; then
+  install -d -m 700 /etc/azul
+  (umask 077 && grep '^JWT_SECRET=' /etc/takeitasy/secrets.env > /etc/azul/secrets.env)
+fi
 install -m 644 azul.service /etc/systemd/system/azul.service
 systemctl daemon-reload
 systemctl enable azul
