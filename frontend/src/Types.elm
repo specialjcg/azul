@@ -126,10 +126,14 @@ type SeatKind
     | Ai
 
 
+{-| `name` is the account of the human holding the seat, `Nothing` for a
+guest or the AI.
+-}
 type alias SeatView =
     { kind : SeatKind
     , taken : Bool
     , ready : Bool
+    , name : Maybe String
     }
 
 

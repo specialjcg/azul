@@ -22,8 +22,8 @@ gameJson =
 sessionJson : String -> String
 sessionJson game =
     """
-    {"seats":[{"kind":"human","taken":true,"ready":true},
-              {"kind":"ai","taken":true,"ready":true}],
+    {"seats":[{"kind":"human","taken":true,"ready":true,"name":"ann"},
+              {"kind":"ai","taken":true,"ready":true,"name":null}],
      "game":""" ++ game ++ """,
      "version":4}
     """
@@ -53,8 +53,8 @@ suite =
                     |> Expect.equal
                         (Just
                             { seats =
-                                [ { kind = Human, taken = True, ready = True }
-                                , { kind = Ai, taken = True, ready = True }
+                                [ { kind = Human, taken = True, ready = True, name = Just "ann" }
+                                , { kind = Ai, taken = True, ready = True, name = Nothing }
                                 ]
                             , game = Nothing
                             , version = 4
@@ -107,6 +107,15 @@ suite =
             \_ ->
                 Session.boardOrder 2 4
                     |> Expect.equal [ 2, 3, 0, 1 ]
+        , test "a seat held by an account goes by its name" <|
+            \_ ->
+                decoded (sessionJson "null")
+                    |> Maybe.map (\session -> ( Session.called session 1 0, Session.called session 0 1 ))
+                    |> Expect.equal (Just ( "ann", "l'IA" ))
+        , test "a login comes back to the page it left" <|
+            \_ ->
+                Session.loginUrl "https://azul.eigenplay.com"
+                    |> Expect.equal "https://eigenplay.com/?return=https%3A%2F%2Fazul.eigenplay.com%2F"
         , test "a seat kept in the tab comes back" <|
             \_ ->
                 let

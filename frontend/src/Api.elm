@@ -4,7 +4,9 @@ module Api exposing
     , createSession
     , errorMessage
     , joinSession
+    , logout
     , lostGameMessage
+    , me
     , newGame
     , playMove
     , playSessionMove
@@ -23,6 +25,27 @@ import Types exposing (AiTurn, Analysis, Game, Move, SavedSeat, SeatGrant, SeatK
 gameUrl : Game -> String -> String
 gameUrl game action =
     "/api/games/" ++ String.fromInt game.id ++ "/" ++ action
+
+
+{-| The player logged in at eigenplay; fails for a guest.
+-}
+me : (Result Http.Error String -> msg) -> Cmd msg
+me toMsg =
+    Http.get
+        { url = "/api/me"
+        , expect = Http.expectJson toMsg Decoders.account
+        }
+
+
+{-| Ends the eigenplay session on every eigenplay site.
+-}
+logout : (Result Http.Error () -> msg) -> Cmd msg
+logout toMsg =
+    Http.post
+        { url = "/api/logout"
+        , body = Http.emptyBody
+        , expect = Http.expectWhatever toMsg
+        }
 
 
 newGame : (Result Http.Error Game -> msg) -> Cmd msg

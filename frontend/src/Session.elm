@@ -3,9 +3,11 @@ port module Session exposing
     , Model
     , Msg(..)
     , boardOrder
+    , called
     , codeFromHash
     , init
     , lobby
+    , loginUrl
     , newer
     , resize
     , subscriptions
@@ -30,6 +32,7 @@ import Json.Encode as Encode
 import Selection
 import Time
 import Types exposing (Color, Game, SavedSeat, SeatGrant, SeatKind(..), SessionView)
+import Url
 import View.Board
 import View.Factories
 
@@ -595,16 +598,37 @@ called session mine seat =
         "toi"
 
     else
-        case List.drop seat session.seats |> List.head |> Maybe.map .kind of
-            Just Ai ->
-                "l'IA" ++ place
+        case List.drop seat session.seats |> List.head of
+            Just { kind, name } ->
+                case ( kind, name ) of
+                    ( Ai, _ ) ->
+                        "l'IA" ++ place
 
-            _ ->
-                if place == "" then
-                    "ton adversaire"
+                    ( Human, Just account ) ->
+                        account
 
-                else
-                    "joueur" ++ place
+                    ( Human, Nothing ) ->
+                        humanCalled place
+
+            Nothing ->
+                humanCalled place
+
+
+humanCalled : String -> String
+humanCalled place =
+    if place == "" then
+        "ton adversaire"
+
+    else
+        "joueur" ++ place
+
+
+{-| The eigenplay login, coming back to `origin` once logged in.
+-}
+loginUrl : String -> String
+loginUrl origin =
+    "https://eigenplay.com/?return=" ++ Url.percentEncode (origin ++ "/")
+
 
 
 statusLine : SessionView -> Int -> Held -> Game -> Html msg

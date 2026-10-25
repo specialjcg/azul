@@ -1,4 +1,4 @@
-module Decoders exposing (aiTurn, analysis, color, game, move, savedSeat, seatGrant, sessionView)
+module Decoders exposing (account, aiTurn, analysis, color, game, move, savedSeat, seatGrant, sessionView)
 
 import Json.Decode as Decode exposing (Decoder)
 import Types exposing (AiTurn, Analysis, Cell, Color(..), Floor, Game, Line, Move, MoveAnalysis, Player, SavedSeat, SeatGrant, SeatKind(..), SeatView, SessionView)
@@ -137,6 +137,14 @@ seatView =
         |> required "kind" seatKind
         |> required "taken" Decode.bool
         |> required "ready" Decode.bool
+        |> required "name" (Decode.nullable Decode.string)
+
+
+{-| Name of the player logged in at eigenplay.
+-}
+account : Decoder String
+account =
+    Decode.field "username" Decode.string
 
 
 sessionView : Decoder SessionView

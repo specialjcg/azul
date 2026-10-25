@@ -4,8 +4,8 @@ import Api
 import Browser
 import Decoders
 import History exposing (History)
-import Html exposing (Html, button, div, h1, header, label, main_, option, p, select, span, text)
-import Html.Attributes exposing (attribute, class, disabled, selected, style, value)
+import Html exposing (Html, a, button, div, h1, header, label, main_, option, p, select, span, text)
+import Html.Attributes exposing (attribute, class, disabled, href, selected, style, value)
 import Html.Events exposing (onClick, onInput)
 import Http
 import Json.Decode as Decode
@@ -52,6 +52,7 @@ subscriptions model =
 the AI plays both seats; `tick` tells the AI's latest scheduled turn from
 older ones. `replay` stays at the end until a finished game is replayed.
 `online` is set while playing over the network, the solo game kept aside.
+`account` names the player logged in at eigenplay, `Nothing` for a guest.
 -}
 type alias Model =
     { game : Maybe Game
@@ -70,6 +71,7 @@ type alias Model =
     , error : Maybe String
     , origin : String
     , online : Maybe Session.Model
+    , account : Maybe String
     }
 
 
@@ -160,8 +162,9 @@ init value =
       , error = Nothing
       , origin = flags.origin
       , online = online
+      , account = Nothing
       }
-    , Cmd.batch [ Api.newGame GotGame, onlineCmd ]
+    , Cmd.batch [ Api.newGame GotGame, Api.me GotAccount, onlineCmd ]
     )
 
 
@@ -175,6 +178,9 @@ type Msg
     | SetEngine String
     | SetSimulations String
     | GotGame (Result Http.Error Game)
+    | GotAccount (Result Http.Error String)
+    | LogOut
+    | LoggedOut (Result Http.Error ())
     | Pick (Maybe Int) Color
     | Place (Maybe Int)
     | PlayMove Move
@@ -207,6 +213,15 @@ type Navigation
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
+        GotAccount result ->
+            ( { model | account = Result.toMaybe result }, Cmd.none )
+
+        LogOut ->
+            ( model, Api.logout LoggedOut )
+
+        LoggedOut _ ->
+            ( { model | account = Nothing }, Cmd.none )
+
         GoOnline ->
             ( { model | online = Just (Session.lobby model.origin) }, Cmd.none )
 
@@ -627,9 +642,23 @@ headerView model =
                 ++ seatControls model
                 ++ [ button [ class "secondary", onClick GoOnline ] [ text "Jouer en ligne" ]
                    , button [ class "action", onClick NewGame, disabled model.thinking ] [ text "Nouvelle partie" ]
+                   , accountView model
                    ]
             )
         ]
+
+
+accountView : Model -> Html Msg
+accountView model =
+    case model.account of
+        Just name ->
+            span [ class "account" ]
+                [ text name
+                , button [ class "secondary", onClick LogOut ] [ text "Se déconnecter" ]
+                ]
+
+        Nothing ->
+            a [ class "account", href (Session.loginUrl model.origin) ] [ text "Se connecter" ]
 
 
 seatControls : Model -> List (Html Msg)

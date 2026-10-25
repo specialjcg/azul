@@ -46,6 +46,9 @@ button:disabled { cursor: default; }
 .header h1 { margin: 0; font-family: Marcellus, serif; font-weight: 400; font-size: 32px; letter-spacing: .06em; text-transform: uppercase; color: var(--azure); }
 .controls { margin-left: auto; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .controls label { display: flex; gap: 8px; align-items: center; color: var(--ink-soft); }
+.account { display: flex; gap: 8px; align-items: center; min-height: 44px; color: var(--ink-soft); }
+a.account { color: var(--azure); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+a.account:hover { color: var(--azure-dark); }
 .controls select { font: inherit; padding: 8px 10px; min-height: 44px; border-radius: 8px; border: 1px solid var(--edge); background: var(--paper-light); color: var(--ink); }
 .action, .secondary { min-height: 44px; padding: 0 16px; border-radius: 10px; cursor: pointer; }
 .action { background: var(--azure); color: #fff; border: 0; font-weight: 600; }
