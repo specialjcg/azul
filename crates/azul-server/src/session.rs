@@ -1,6 +1,7 @@
 //! Network sessions: a room of seats, each held by a human through a secret
 //! token or played by the AI, around one game.
 
+use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
 use azul_engine::{Game, Move, PlayerId};
@@ -8,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::view::GameView;
 
-/// Seats of a session; the engine plays two-player games only.
-pub const SEATS: usize = 2;
+/// Seats a session may have: one per player of the game.
+pub const SEATS: RangeInclusive<usize> = 2..=4;
 
 /// Inactivity after which a session is dropped.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -27,8 +28,8 @@ pub enum SeatKind {
 /// Why a session refused a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SessionError {
-    /// Not exactly [`SEATS`] seats, or no human among them.
-    #[error("a session needs {SEATS} seats, at least one human")]
+    /// Not two to four seats, or no human among them.
+    #[error("a session needs two to four seats, at least one human")]
     BadSeats,
     /// Every human seat is taken.
     #[error("no free seat")]
@@ -92,15 +93,15 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`SessionError::BadSeats`] unless there are [`SEATS`] seats with a
-    /// human among them.
+    /// [`SessionError::BadSeats`] unless there are two to four seats with
+    /// a human among them.
     pub fn new(
         kinds: &[SeatKind],
         simulations: u32,
         token: String,
         now: Instant,
     ) -> Result<(Self, usize), SessionError> {
-        if kinds.len() != SEATS || !kinds.contains(&SeatKind::Human) {
+        if !SEATS.contains(&kinds.len()) || !kinds.contains(&SeatKind::Human) {
             return Err(SessionError::BadSeats);
         }
         let mut session = Self {
@@ -147,7 +148,7 @@ impl Session {
         let seat = self.seat_of(token)?;
         self.seats[seat].ready = true;
         if self.game.is_none() && !self.seats.iter().any(Seat::is_waited) {
-            self.game = Some(Game::new(seed));
+            self.game = Some(self.deal(seed));
         }
         self.touch(now);
         Ok(())
@@ -177,8 +178,10 @@ impl Session {
     /// When `token` holds no seat, or before the first game starts.
     pub fn restart(&mut self, token: &str, seed: u64, now: Instant) -> Result<(), SessionError> {
         self.seat_of(token)?;
-        let game = self.game.as_mut().ok_or(SessionError::NotStarted)?;
-        *game = Game::new(seed);
+        if self.game.is_none() {
+            return Err(SessionError::NotStarted);
+        }
+        self.game = Some(self.deal(seed));
         self.touch(now);
         Ok(())
     }
@@ -237,6 +240,14 @@ impl Session {
             game: self.game.as_ref().map(|game| GameView::new(0, game)),
             version: self.version,
         }
+    }
+
+    /// A game of one player per seat, dealt from `seed`.
+    fn deal(&self, seed: u64) -> Game {
+        u8::try_from(self.seats.len())
+            .ok()
+            .and_then(|players| Game::with_players(players, seed))
+            .expect("sessions hold two to four seats")
     }
 
     fn seat_of(&self, token: &str) -> Result<usize, SessionError> {
@@ -300,11 +311,17 @@ mod tests {
     }
 
     #[test]
-    fn sessions_need_two_seats_and_a_human() {
+    fn sessions_need_two_to_four_seats_and_a_human() {
         let now = Instant::now();
         for kinds in [
             &[SeatKind::Human][..],
-            &[SeatKind::Human, SeatKind::Ai, SeatKind::Ai],
+            &[
+                SeatKind::Human,
+                SeatKind::Ai,
+                SeatKind::Ai,
+                SeatKind::Ai,
+                SeatKind::Ai,
+            ],
             &[SeatKind::Ai, SeatKind::Ai],
         ] {
             assert_eq!(
@@ -312,6 +329,20 @@ mod tests {
                 Some(SessionError::BadSeats)
             );
         }
+    }
+
+    #[test]
+    fn a_session_of_three_deals_a_three_player_game() {
+        let now = Instant::now();
+        let kinds = [SeatKind::Human, SeatKind::Ai, SeatKind::Ai];
+        let (mut session, _) = Session::new(&kinds, 50, "a".into(), now).expect("valid");
+
+        session.ready("a", 7, now).expect("seated");
+        session.restart("a", 8, now).expect("seated");
+
+        let game = session.game.as_ref().expect("started");
+        assert_eq!(game.player_count(), 3);
+        assert_eq!(session.view().seats.len(), 3);
     }
 
     #[test]

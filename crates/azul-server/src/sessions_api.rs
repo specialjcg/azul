@@ -9,7 +9,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use azul_engine::Move;
+use azul_engine::{Game, Move};
+use azul_mcts::{GreedyPolicy, PlayoutPolicy};
 use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
@@ -225,7 +226,8 @@ fn with_session<T>(
 }
 
 /// Plays the AI's moves of session `code` in the background, for as long
-/// as one of its seats is to move.
+/// as one of its seats is to move. The network knows two-player games only;
+/// with more players the AI plays the greedy move.
 fn spawn_ai(state: &Arc<AppState>, code: String) {
     let state = Arc::clone(state);
     tokio::spawn(async move {
@@ -238,16 +240,21 @@ fn spawn_ai(state: &Arc<AppState>, code: String) {
                 return;
             };
             let seed = state.fresh_seed();
-            let searching = Arc::clone(&state);
-            let game = job.game.clone();
-            let Ok(report) = tokio::task::spawn_blocking(move || {
-                searching.searcher.search(&game, simulations, seed)
-            })
-            .await
-            else {
-                return;
+            let best = if job.game.player_count() == 2 {
+                let searching = Arc::clone(&state);
+                let game = job.game.clone();
+                let Ok(report) = tokio::task::spawn_blocking(move || {
+                    searching.searcher.search(&game, simulations, seed)
+                })
+                .await
+                else {
+                    return;
+                };
+                report.best_move()
+            } else {
+                greedy_move(&job.game, seed)
             };
-            let Some(best) = report.best_move() else {
+            let Some(best) = best else {
                 return;
             };
             let played = state
@@ -259,6 +266,12 @@ fn spawn_ai(state: &Arc<AppState>, code: String) {
             }
         }
     });
+}
+
+/// The move that places the most tiles usefully, `None` once the game is over.
+fn greedy_move(game: &Game, seed: u64) -> Option<Move> {
+    let moves = game.legal_moves();
+    (!moves.is_empty()).then(|| GreedyPolicy::new(seed, 0.0).pick(game, &moves))
 }
 
 fn seat_token(headers: &HeaderMap) -> Result<&str, SessionApiError> {
@@ -422,6 +435,30 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the AI never played");
+    }
+
+    #[tokio::test]
+    async fn ais_of_a_four_player_session_play_until_the_human_turn() {
+        let app = app();
+        let grant = create(&app, json!(["ai", "ai", "human", "ai"])).await;
+        let code = grant["code"].as_str().expect("code");
+        let ready = format!("/api/sessions/{code}/ready");
+        call(&app, "POST", &ready, Some(&grant["token"]), Value::Null).await;
+
+        let show = format!("/api/sessions/{code}");
+        for _ in 0..200 {
+            let (_, session) = call(&app, "GET", &show, None, Value::Null).await;
+            if session["game"]["currentPlayer"] == 2 {
+                assert_eq!(
+                    session["game"]["factories"].as_array().map(Vec::len),
+                    Some(9)
+                );
+                assert_eq!(session["game"]["players"].as_array().map(Vec::len), Some(4));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the AIs never played");
     }
 
     #[tokio::test]
