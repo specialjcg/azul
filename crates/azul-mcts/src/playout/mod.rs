@@ -61,9 +61,10 @@ impl Playout<UniformPolicy> {
 impl<P: PlayoutPolicy> Evaluator for Playout<P> {
     fn evaluate(&mut self, game: Game, _moves: &[Move]) -> Evaluation {
         let final_state = self.play_out(game);
-        let value = final_state
-            .outcome()
-            .map_or_else(|| position_value(&final_state), |_| Value::of_finished(&final_state));
+        let value = final_state.outcome().map_or_else(
+            || position_value(&final_state),
+            |_| Value::of_finished(&final_state),
+        );
         Evaluation {
             value,
             priors: Vec::new(),

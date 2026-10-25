@@ -206,8 +206,7 @@ impl ArenaGame {
     }
 
     fn result(&self) -> GameResult {
-        let outcome = self.game.outcome().expect("game is over");
-        GameResult::new(outcome, self.contender_seat)
+        GameResult::new(&self.game, self.contender_seat)
     }
 }
 

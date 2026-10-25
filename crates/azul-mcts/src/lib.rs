@@ -16,7 +16,7 @@ mod session;
 mod tree;
 mod value;
 
-pub use agent::{Agent, MctsAgent, RandomAgent};
+pub use agent::{Agent, MctsAgent, PolicyAgent, RandomAgent};
 pub use evaluator::{Evaluation, Evaluator};
 pub use noise::RootNoise;
 pub use playout::{GreedyPolicy, Horizon, Playout, PlayoutPolicy, UniformPolicy};

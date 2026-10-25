@@ -1,5 +1,9 @@
-//! `azul-arena <games> <contender> <opponent> [--concurrent <n>] [--sprt <elo0>,<elo1>] [--half]`,
-//! agents being `random`, `mcts:<iterations>` or `puct:<iterations>:<model-file>`.
+//! `azul-arena <games> <contender> <opponent> [--players <n>] [--concurrent <n>] [--sprt <elo0>,<elo1>] [--half]`,
+//! agents being `random`, `greedy`, `mcts:<iterations>` or `puct:<iterations>:<model-file>`.
+//!
+//! With `--players` (2 by default, at most 4), the contender faces that many
+//! players less one copies of the opponent; networks only play two-player
+//! games.
 //!
 //! Two `puct` agents play `<n>` games at once (256 by default), the leaves
 //! of each side evaluated together on the default device (in half
@@ -13,7 +17,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use azul_arena::{
     AgentSpec, BatchedConfig, MatchResult, OPPONENT_SEED_OFFSET, PreparedAgent, Side, Sprt,
-    Verdict, play_batched_match, play_match,
+    Verdict, play_batched_match, play_table_match,
 };
 use azul_mcts::SearchConfig;
 use azul_nn::NetworkEvaluator;
@@ -21,12 +25,16 @@ use azul_nn::NetworkEvaluator;
 /// Games in progress at once between two networks, hence their batch size.
 const DEFAULT_CONCURRENCY: usize = 256;
 
-const USAGE: &str = "usage: azul-arena <games> <contender> <opponent> [--concurrent <n>] [--sprt <elo0>,<elo1>] [--half]";
+const USAGE: &str = "usage: azul-arena <games> <contender> <opponent> [--players <n>] [--concurrent <n>] [--sprt <elo0>,<elo1>] [--half]";
+
+/// Players of a game unless `--players` says otherwise.
+const DEFAULT_PLAYERS: u8 = 2;
 
 struct Arguments {
     games: u64,
     contender: String,
     opponent: String,
+    players: u8,
     concurrency: Option<usize>,
     sprt: Option<Sprt>,
     half_precision: bool,
@@ -42,6 +50,11 @@ fn main() -> Result<()> {
         (&contender, &opponent),
         (PreparedAgent::Puct { .. }, PreparedAgent::Puct { .. })
     );
+    let uses_network = |agent: &PreparedAgent| matches!(agent, PreparedAgent::Puct { .. });
+    if arguments.players != DEFAULT_PLAYERS && (uses_network(&contender) || uses_network(&opponent))
+    {
+        bail!("puct agents only play two-player games");
+    }
     let result = if networks {
         let concurrency = arguments.concurrency.unwrap_or(DEFAULT_CONCURRENCY);
         play_networks(&arguments, concurrency, contender, opponent)?
@@ -50,9 +63,10 @@ fn main() -> Result<()> {
             bail!("--concurrent, --sprt and --half need two puct agents");
         }
         {
-            play_match(
+            play_table_match(
                 |seed| contender.build(seed),
                 |seed| opponent.build(seed + OPPONENT_SEED_OFFSET),
+                arguments.players,
                 arguments.games,
                 thread::available_parallelism().map_or(1, usize::from),
             )
@@ -69,6 +83,13 @@ fn main() -> Result<()> {
         result.score_margin() * 100.0,
         started.elapsed(),
     );
+    if arguments.players != DEFAULT_PLAYERS {
+        println!(
+            "{} players: an even contender wins {:.1} %",
+            arguments.players,
+            100.0 / f64::from(arguments.players)
+        );
+    }
     if let Some(sprt) = arguments.sprt {
         println!(
             "SPRT: LLR {:.2}, {:?}",
@@ -146,6 +167,7 @@ fn parse_arguments() -> Result<Arguments> {
         games: games.parse().context("games must be a positive integer")?,
         contender: contender.clone(),
         opponent: opponent.clone(),
+        players: DEFAULT_PLAYERS,
         concurrency: None,
         sprt: None,
         half_precision: false,
@@ -155,12 +177,18 @@ fn parse_arguments() -> Result<Arguments> {
         options = rest;
         match option.as_str() {
             "--half" => parsed.half_precision = true,
-            "--concurrent" | "--sprt" => {
+            "--players" | "--concurrent" | "--sprt" => {
                 let [value, rest @ ..] = options else {
                     bail!(USAGE);
                 };
                 options = rest;
-                if option == "--concurrent" {
+                if option == "--players" {
+                    let players = value.parse().context("--players takes a player count")?;
+                    if !(2..=4).contains(&players) {
+                        bail!("--players takes 2, 3 or 4");
+                    }
+                    parsed.players = players;
+                } else if option == "--concurrent" {
                     let concurrency = value.parse().context("--concurrent takes a game count")?;
                     parsed.concurrency = Some(concurrency);
                 } else {

@@ -3,7 +3,7 @@ use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
 
 use crate::random::random_index;
-use crate::{Evaluator, Mcts};
+use crate::{Evaluator, Mcts, PlayoutPolicy};
 
 /// Something that picks a move.
 pub trait Agent {
@@ -37,6 +37,27 @@ impl Agent for RandomAgent {
     }
 }
 
+/// Plays the move a [`PlayoutPolicy`] picks, without searching.
+#[derive(Debug, Clone)]
+pub struct PolicyAgent<P> {
+    policy: P,
+}
+
+impl<P: PlayoutPolicy> PolicyAgent<P> {
+    /// Agent following `policy`.
+    #[must_use]
+    pub const fn new(policy: P) -> Self {
+        Self { policy }
+    }
+}
+
+impl<P: PlayoutPolicy> Agent for PolicyAgent<P> {
+    fn choose(&mut self, game: &Game) -> Option<Move> {
+        let moves = game.legal_moves();
+        (!moves.is_empty()).then(|| self.policy.pick(game, &moves))
+    }
+}
+
 /// Plays the most visited move of a tree search.
 #[derive(Debug, Clone)]
 pub struct MctsAgent<E> {
@@ -54,5 +75,32 @@ impl<E: Evaluator> MctsAgent<E> {
 impl<E: Evaluator> Agent for MctsAgent<E> {
     fn choose(&mut self, game: &Game) -> Option<Move> {
         self.search.search(game).best_move()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GreedyPolicy;
+
+    #[test]
+    fn policy_agent_plays_a_legal_move() {
+        let game = Game::with_players(3, 1).expect("valid player count");
+        let mut agent = PolicyAgent::new(GreedyPolicy::new(2, 0.0));
+
+        let chosen = agent.choose(&game).expect("game is not over");
+
+        assert!(game.legal_moves().contains(&chosen));
+    }
+
+    #[test]
+    fn policy_agent_has_no_move_once_the_game_is_over() {
+        let mut game = Game::new(3);
+        while let Some(&chosen) = game.legal_moves().first() {
+            game.play(chosen).expect("legal move");
+        }
+        let mut agent = PolicyAgent::new(GreedyPolicy::new(4, 0.0));
+
+        assert_eq!(agent.choose(&game), None);
     }
 }

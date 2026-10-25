@@ -7,7 +7,7 @@ mod sprt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
-use azul_engine::{Game, Outcome, PlayerId};
+use azul_engine::{Game, PlayerId};
 use azul_mcts::Agent;
 
 pub use batched::{BatchedConfig, Side, play_batched_match};
@@ -17,6 +17,9 @@ pub use sprt::{Sprt, Verdict};
 /// Seed distance between the two sides of a game, so they never mirror
 /// each other's randomness.
 pub const OPPONENT_SEED_OFFSET: u64 = 1 << 32;
+
+/// Seed distance between two opponents of the same game.
+const OPPONENT_SEED_STRIDE: u64 = 1 << 48;
 
 /// Tally of a match, from the contender's point of view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -56,28 +59,44 @@ impl MatchResult {
     }
 }
 
-/// Plays one game; `seats[0]` moves first.
+/// Plays one game, one seat per agent; `seats[0]` moves first.
 ///
 /// # Panics
 ///
-/// Panics if an agent returns no move or an illegal one, which is a bug.
-pub fn play_game(seats: [&mut dyn Agent; 2], seed: u64) -> Outcome {
-    let mut game = Game::new(seed);
+/// Panics unless there are two to four seats, or if an agent returns no move
+/// or an illegal one, which is a bug.
+pub fn play_game(seats: &mut [Box<dyn Agent>], seed: u64) -> Game {
+    let players = u8::try_from(seats.len()).expect("a few seats");
+    let mut game = Game::with_players(players, seed).expect("two to four seats");
     while game.outcome().is_none() {
-        let agent = &mut *seats[game.current_player().index()];
+        let agent = &mut seats[game.current_player().index()];
         let chosen = agent.choose(&game).expect("game is not over");
         game.play(chosen).expect("agents play legal moves");
     }
-    game.outcome().expect("loop ends when the game is over")
+    game
 }
 
-/// Plays `games` games on `workers` threads, the agents of game `seed`
-/// built by the factories from that seed. Games go in pairs dealt alike
-/// (see [`deal_seed`]): the contender moves first in even games, second in
-/// odd ones. The result does not depend on `workers`.
+/// Two-player [`play_table_match`]: games go in pairs dealt alike (see
+/// [`deal_seed`]), the contender moving first in even games, second in odd
+/// ones.
 pub fn play_match(
     contender: impl Fn(u64) -> Box<dyn Agent> + Sync,
     opponent: impl Fn(u64) -> Box<dyn Agent> + Sync,
+    games: u64,
+    workers: usize,
+) -> MatchResult {
+    play_table_match(contender, opponent, 2, games, workers)
+}
+
+/// Plays `games` games of `players` on `workers` threads: the contender
+/// against `players - 1` opponents, the agents of game `seed` built by the
+/// factories from that seed. Games go in runs of `players` dealt alike, the
+/// contender taking each seat in turn. The result does not depend on
+/// `workers`.
+pub fn play_table_match(
+    contender: impl Fn(u64) -> Box<dyn Agent> + Sync,
+    opponent: impl Fn(u64) -> Box<dyn Agent> + Sync,
+    players: u8,
     games: u64,
     workers: usize,
 ) -> MatchResult {
@@ -89,7 +108,7 @@ pub fn play_match(
             if seed >= games {
                 return result;
             }
-            result.record(play_seeded_game(&contender, &opponent, seed));
+            result.record(play_seeded_game(&contender, &opponent, players, seed));
         }
     };
     thread::scope(|scope| {
@@ -101,39 +120,49 @@ pub fn play_match(
     })
 }
 
-/// Result of game `seed` for the contender.
+/// Result of game `seed` of `players` for the contender.
 fn play_seeded_game(
     contender: &impl Fn(u64) -> Box<dyn Agent>,
     opponent: &impl Fn(u64) -> Box<dyn Agent>,
+    players: u8,
     seed: u64,
 ) -> GameResult {
-    let mut contender_agent = contender(seed);
-    let mut opponent_agent = opponent(seed);
-    let contender_agent: &mut dyn Agent = contender_agent.as_mut();
-    let opponent_agent: &mut dyn Agent = opponent_agent.as_mut();
-    let contender_seat = contender_seat(seed);
-    let seats = if contender_seat == PlayerId::FIRST {
-        [contender_agent, opponent_agent]
-    } else {
-        [opponent_agent, contender_agent]
-    };
-    GameResult::new(play_game(seats, deal_seed(seed)), contender_seat)
+    let (deal, contender_seat) = seating(seed, players);
+    let mut opponent_seeds = (0..).map(|rank| seed + rank * OPPONENT_SEED_STRIDE);
+    let mut seats: Vec<Box<dyn Agent>> = (0..players)
+        .map(|seat| {
+            if usize::from(seat) == contender_seat.index() {
+                contender(seed)
+            } else {
+                opponent(opponent_seeds.next().expect("endless seeds"))
+            }
+        })
+        .collect();
+    GameResult::new(&play_game(&mut seats, deal), contender_seat)
 }
 
-/// Seed of the tiles of game `game`: both games of a pair share it, so
-/// luck in the draws cancels out once each side has moved first.
+/// Seed of the tiles of game `game` of `players`, and the contender's seat:
+/// the `players` games of a run share their deal, so luck in the draws
+/// cancels out once the contender has sat at every seat.
+fn seating(game: u64, players: u8) -> (u64, PlayerId) {
+    let players = u64::from(players);
+    let seat = u8::try_from(game % players).expect("fewer seats than u8::MAX");
+    (
+        game / players,
+        PlayerId::new(seat).expect("seat of a valid player count"),
+    )
+}
+
+/// Seed of the tiles of two-player game `game`: both games of a pair share
+/// it, so luck in the draws cancels out once each side has moved first.
 #[must_use]
-pub const fn deal_seed(game: u64) -> u64 {
-    game / 2
+pub fn deal_seed(game: u64) -> u64 {
+    seating(game, 2).0
 }
 
-/// Seat of the contender in game `game`: first in even games.
-const fn contender_seat(game: u64) -> PlayerId {
-    if game.is_multiple_of(2) {
-        PlayerId::FIRST
-    } else {
-        PlayerId::SECOND
-    }
+/// Seat of the contender in two-player game `game`: first in even games.
+fn contender_seat(game: u64) -> PlayerId {
+    seating(game, 2).1
 }
 
 /// One game from the contender's point of view.
@@ -145,11 +174,13 @@ enum GameResult {
 }
 
 impl GameResult {
-    fn new(outcome: Outcome, contender_seat: PlayerId) -> Self {
-        match outcome {
-            Outcome::Winner(winner) if winner == contender_seat => Self::Win,
-            Outcome::Winner(_) => Self::Loss,
-            Outcome::Draw => Self::Draw,
+    /// Result of the finished `game` for the player at `contender_seat`.
+    fn new(game: &Game, contender_seat: PlayerId) -> Self {
+        let leaders = game.leaders();
+        match leaders[..] {
+            [winner] if winner == contender_seat => Self::Win,
+            _ if leaders.contains(&contender_seat) => Self::Draw,
+            _ => Self::Loss,
         }
     }
 }
@@ -235,11 +266,34 @@ mod tests {
 
     #[test]
     fn game_between_random_agents_ends() {
-        let mut first = RandomAgent::new(1);
-        let mut second = RandomAgent::new(2);
+        let game = play_game(&mut [random(1), random(2)], 3);
 
-        let outcome = play_game([&mut first, &mut second], 3);
+        assert!(game.outcome().is_some());
+    }
 
-        assert!(matches!(outcome, Outcome::Winner(_) | Outcome::Draw));
+    #[test]
+    fn four_seat_game_deals_four_boards() {
+        let game = play_game(&mut [random(1), random(2), random(3), random(4)], 5);
+
+        assert_eq!(game.player_count(), 4);
+        assert!(game.outcome().is_some());
+    }
+
+    #[test]
+    fn three_player_match_plays_every_game() {
+        let result = play_table_match(random, random, 3, 7, 2);
+
+        assert_eq!(result.games(), 7);
+    }
+
+    #[test]
+    fn games_of_a_run_share_their_deal_and_rotate_the_contender() {
+        let seats: Vec<_> = (6..9).map(|game| seating(game, 3)).collect();
+
+        assert_eq!(
+            seats,
+            [0, 1, 2].map(|seat| (2, PlayerId::new(seat).expect("valid seat")))
+        );
+        assert_ne!(seating(9, 3).0, 2);
     }
 }

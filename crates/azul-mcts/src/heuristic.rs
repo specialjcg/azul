@@ -27,9 +27,8 @@ pub fn position_value(game: &Game) -> Value {
 /// the logistic map of the lead.
 fn value_of_scores(scores: [Option<i32>; MAX_PLAYER_COUNT]) -> Value {
     let best = scores.iter().flatten().max().copied().unwrap_or(0);
-    let weights = scores.map(|score| {
-        score.map_or(0.0, |score| (f64::from(score - best) / LEAD_SCALE).exp())
-    });
+    let weights =
+        scores.map(|score| score.map_or(0.0, |score| (f64::from(score - best) / LEAD_SCALE).exp()));
     let total: f64 = weights.iter().sum();
     Value::from_shares(weights.map(|weight| weight / total))
 }

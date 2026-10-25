@@ -3,8 +3,8 @@ use std::str::FromStr;
 
 use anyhow::Result;
 use azul_mcts::{
-    Agent, Evaluator, GreedyPolicy, Horizon, Mcts, MctsAgent, Playout, RandomAgent, SearchConfig,
-    UniformPolicy,
+    Agent, Evaluator, GreedyPolicy, Horizon, Mcts, MctsAgent, Playout, PolicyAgent, RandomAgent,
+    Rivalry, SearchConfig, UniformPolicy,
 };
 use azul_nn::{ModelConfig, NetworkEvaluator, default_device};
 use thiserror::Error;
@@ -27,20 +27,24 @@ pub struct PlayoutSpec {
     pub horizon: Horizon,
 }
 
-/// Command-line description of an agent:
-/// `random`, `mcts:<iterations>[:<random|greedy>[:<rounds>]]` or
+/// Command-line description of an agent: `random`, `greedy`,
+/// `mcts:<iterations>[:<random|greedy>[:<rounds>[:<maxn|paranoid>]]]` or
 /// `puct:<iterations>:<model-file>`. Without `<rounds>`, playouts go to the
 /// end of the game.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentSpec {
     /// Uniformly random legal moves.
     Random,
+    /// The move that scores best right away, without searching.
+    Greedy,
     /// UCT search with playouts.
     Mcts {
         /// Simulations per move.
         iterations: u32,
         /// Simulation beyond the tree.
         playout: PlayoutSpec,
+        /// Goal assumed of the other players.
+        rivalry: Rivalry,
     },
     /// PUCT search guided by a trained network.
     Puct {
@@ -54,7 +58,7 @@ pub enum AgentSpec {
 /// An agent description that could not be parsed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error(
-    "unknown agent {0:?}, expected `random`, `mcts:<iterations>[:<random|greedy>[:<rounds>]]` or `puct:<iterations>:<model-file>`"
+    "unknown agent {0:?}, expected `random`, `greedy`, `mcts:<iterations>[:<random|greedy>[:<rounds>[:<maxn|paranoid>]]]` or `puct:<iterations>:<model-file>`"
 )]
 pub struct InvalidAgentSpec(String);
 
@@ -65,6 +69,7 @@ impl FromStr for AgentSpec {
         let invalid = || InvalidAgentSpec(text.to_owned());
         match text.split_once(':') {
             None if text == "random" => Ok(Self::Random),
+            None if text == "greedy" => Ok(Self::Greedy),
             Some(("mcts", settings)) => parse_mcts(settings).ok_or_else(invalid),
             Some(("puct", settings)) => parse_puct(settings).ok_or_else(invalid),
             _ => Err(invalid()),
@@ -72,7 +77,7 @@ impl FromStr for AgentSpec {
     }
 }
 
-/// Parses `<iterations>[:<random|greedy>[:<rounds>]]`.
+/// Parses `<iterations>[:<random|greedy>[:<rounds>[:<maxn|paranoid>]]]`.
 fn parse_mcts(settings: &str) -> Option<AgentSpec> {
     let mut parts = settings.split(':');
     let iterations = parts.next()?.parse().ok()?;
@@ -85,12 +90,18 @@ fn parse_mcts(settings: &str) -> Option<AgentSpec> {
         None => Horizon::GameEnd,
         Some(rounds) => Horizon::Rounds(rounds.parse().ok()?),
     };
+    let rivalry = match parts.next() {
+        None | Some("maxn") => Rivalry::MaxN,
+        Some("paranoid") => Rivalry::Paranoid,
+        Some(_) => return None,
+    };
     if parts.next().is_some() {
         return None;
     }
     Some(AgentSpec::Mcts {
         iterations,
         playout: PlayoutSpec { policy, horizon },
+        rivalry,
     })
 }
 
@@ -115,12 +126,15 @@ impl AgentSpec {
     pub fn prepare(self) -> Result<PreparedAgent> {
         Ok(match self {
             Self::Random => PreparedAgent::Random,
+            Self::Greedy => PreparedAgent::Greedy,
             Self::Mcts {
                 iterations,
                 playout,
+                rivalry,
             } => PreparedAgent::Mcts {
                 iterations,
                 playout,
+                rivalry,
             },
             Self::Puct { iterations, model } => PreparedAgent::Puct {
                 iterations,
@@ -139,12 +153,16 @@ impl AgentSpec {
 pub enum PreparedAgent {
     /// See [`AgentSpec::Random`].
     Random,
+    /// See [`AgentSpec::Greedy`].
+    Greedy,
     /// See [`AgentSpec::Mcts`].
     Mcts {
         /// Simulations per move.
         iterations: u32,
         /// Simulation beyond the tree.
         playout: PlayoutSpec,
+        /// Goal assumed of the other players.
+        rivalry: Rivalry,
     },
     /// See [`AgentSpec::Puct`], with the network loaded.
     Puct {
@@ -161,10 +179,12 @@ impl PreparedAgent {
     pub fn build(&self, seed: u64) -> Box<dyn Agent> {
         match self {
             Self::Random => Box::new(RandomAgent::new(seed)),
+            Self::Greedy => Box::new(PolicyAgent::new(GreedyPolicy::new(seed, 0.0))),
             Self::Mcts {
                 iterations,
                 playout,
-            } => playout_search(*iterations, *playout, seed),
+                rivalry,
+            } => playout_search(*iterations, *playout, *rivalry, seed),
             Self::Puct {
                 iterations,
                 evaluator,
@@ -177,9 +197,15 @@ impl PreparedAgent {
     }
 }
 
-fn playout_search(iterations: u32, playout: PlayoutSpec, seed: u64) -> Box<dyn Agent> {
+fn playout_search(
+    iterations: u32,
+    playout: PlayoutSpec,
+    rivalry: Rivalry,
+    seed: u64,
+) -> Box<dyn Agent> {
     let config = SearchConfig {
         iterations,
+        rivalry,
         ..SearchConfig::default()
     };
     match playout.policy {
@@ -215,7 +241,33 @@ mod tests {
         AgentSpec::Mcts {
             iterations,
             playout: PlayoutSpec { policy, horizon },
+            rivalry: Rivalry::MaxN,
         }
+    }
+
+    #[test]
+    fn parses_greedy() {
+        assert_eq!("greedy".parse(), Ok(AgentSpec::Greedy));
+    }
+
+    #[test]
+    fn parses_paranoid_search() {
+        assert_eq!(
+            "mcts:300:greedy:1:paranoid".parse(),
+            Ok(AgentSpec::Mcts {
+                iterations: 300,
+                playout: PlayoutSpec {
+                    policy: PolicyKind::Greedy,
+                    horizon: Horizon::Rounds(1),
+                },
+                rivalry: Rivalry::Paranoid,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_rivalry() {
+        assert!("mcts:300:greedy:1:kind".parse::<AgentSpec>().is_err());
     }
 
     #[test]

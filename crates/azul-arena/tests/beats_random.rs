@@ -1,7 +1,7 @@
 //! The search must clearly beat random play.
 
 use azul_arena::{AgentSpec, PlayoutSpec, PolicyKind, play_match};
-use azul_mcts::Horizon;
+use azul_mcts::{Horizon, Rivalry};
 
 const GAMES: u64 = 20;
 const WORKERS: usize = 4;
@@ -15,6 +15,7 @@ fn mcts_wins_almost_every_game_against_random() {
             policy: PolicyKind::Uniform,
             horizon: Horizon::GameEnd,
         },
+        rivalry: Rivalry::MaxN,
     }
     .prepare()
     .expect("no model to load");

@@ -198,7 +198,10 @@ impl SelfPlayGame {
     /// If the game is not over.
     #[must_use]
     pub fn into_samples(self) -> Vec<Sample> {
-        assert!(self.game.outcome().is_some(), "samples are taken at the end");
+        assert!(
+            self.game.outcome().is_some(),
+            "samples are taken at the end"
+        );
         let result = Value::of_finished(&self.game);
         self.visited
             .into_iter()
