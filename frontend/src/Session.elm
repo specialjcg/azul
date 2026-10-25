@@ -7,7 +7,6 @@ port module Session exposing
     , codeFromHash
     , init
     , lobby
-    , loginUrl
     , newer
     , resize
     , subscriptions
@@ -32,7 +31,6 @@ import Json.Encode as Encode
 import Selection
 import Time
 import Types exposing (Color, Game, SavedSeat, SeatGrant, SeatKind(..), SessionView)
-import Url
 import View.Board
 import View.Factories
 
@@ -621,14 +619,6 @@ humanCalled place =
 
     else
         "joueur" ++ place
-
-
-{-| The eigenplay login, coming back to `origin` once logged in.
--}
-loginUrl : String -> String
-loginUrl origin =
-    "https://eigenplay.com/?return=" ++ Url.percentEncode (origin ++ "/")
-
 
 
 statusLine : SessionView -> Int -> Held -> Game -> Html msg

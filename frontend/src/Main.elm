@@ -4,12 +4,13 @@ import Api
 import Browser
 import Decoders
 import History exposing (History)
-import Html exposing (Html, a, button, div, h1, header, label, main_, option, p, select, span, text)
-import Html.Attributes exposing (attribute, class, disabled, href, selected, style, value)
+import Html exposing (Html, button, div, h1, header, label, main_, option, p, select, span, text)
+import Html.Attributes exposing (attribute, class, disabled, selected, style, value)
 import Html.Events exposing (onClick, onInput)
 import Http
 import Json.Decode as Decode
 import LocalAi
+import Login
 import Process
 import Selection
 import Session
@@ -52,7 +53,8 @@ subscriptions model =
 the AI plays both seats; `tick` tells the AI's latest scheduled turn from
 older ones. `replay` stays at the end until a finished game is replayed.
 `online` is set while playing over the network, the solo game kept aside.
-`account` names the player logged in at eigenplay, `Nothing` for a guest.
+`account` names the player logged in at eigenplay, `Nothing` for a guest;
+`login` is the form shown while logging in.
 -}
 type alias Model =
     { game : Maybe Game
@@ -72,6 +74,7 @@ type alias Model =
     , origin : String
     , online : Maybe Session.Model
     , account : Maybe String
+    , login : Maybe Login.Model
     }
 
 
@@ -163,6 +166,7 @@ init value =
       , origin = flags.origin
       , online = online
       , account = Nothing
+      , login = Nothing
       }
     , Cmd.batch [ Api.newGame GotGame, Api.me GotAccount, onlineCmd ]
     )
@@ -179,6 +183,8 @@ type Msg
     | SetSimulations String
     | GotGame (Result Http.Error Game)
     | GotAccount (Result Http.Error String)
+    | OpenLogin
+    | LoginMsg Login.Msg
     | LogOut
     | LoggedOut (Result Http.Error ())
     | Pick (Maybe Int) Color
@@ -215,6 +221,25 @@ update msg model =
     case msg of
         GotAccount result ->
             ( { model | account = Result.toMaybe result }, Cmd.none )
+
+        OpenLogin ->
+            ( { model | login = Just Login.init }, Cmd.none )
+
+        LoginMsg sub ->
+            case model.login of
+                Just login ->
+                    case Login.update sub login of
+                        ( Login.Open next, cmd ) ->
+                            ( { model | login = Just next }, Cmd.map LoginMsg cmd )
+
+                        ( Login.Closed, _ ) ->
+                            ( { model | login = Nothing }, Cmd.none )
+
+                        ( Login.LoggedIn name, _ ) ->
+                            ( { model | login = Nothing, account = Just name }, Cmd.none )
+
+                Nothing ->
+                    ( model, Cmd.none )
 
         LogOut ->
             ( model, Api.logout LoggedOut )
@@ -600,6 +625,12 @@ soloView model =
 
             Nothing ->
                 text ""
+        , case model.login of
+            Just login ->
+                Html.map LoginMsg (Login.view login)
+
+            Nothing ->
+                text ""
         , case model.game of
             Just game ->
                 case History.cursorStep model.history model.replay of
@@ -658,7 +689,7 @@ accountView model =
                 ]
 
         Nothing ->
-            a [ class "account", href (Session.loginUrl model.origin) ] [ text "Se connecter" ]
+            button [ class "secondary", onClick OpenLogin, disabled (model.login /= Nothing) ] [ text "Se connecter" ]
 
 
 seatControls : Model -> List (Html Msg)

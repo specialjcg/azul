@@ -4,13 +4,17 @@ module Api exposing
     , createSession
     , errorMessage
     , joinSession
+    , login
     , logout
     , lostGameMessage
     , me
     , newGame
+    , passwordRules
     , playMove
     , playSessionMove
     , readySession
+    , refusal
+    , register
     , restartSession
     , showSession
     )
@@ -18,6 +22,7 @@ module Api exposing
 import Decoders
 import Encoders
 import Http
+import Json.Decode as Decode
 import Json.Encode as Encode
 import Types exposing (AiTurn, Analysis, Game, Move, SavedSeat, SeatGrant, SeatKind, SessionView)
 
@@ -35,6 +40,91 @@ me toMsg =
         { url = "/api/me"
         , expect = Http.expectJson toMsg Decoders.account
         }
+
+
+{-| Logs in with an eigenplay account; the session cookie it sets serves
+every eigenplay site. Fails with the reason to show.
+-}
+login : { email : String, password : String } -> (Result String String -> msg) -> Cmd msg
+login credentials toMsg =
+    Http.post
+        { url = "/auth/login"
+        , body = Http.jsonBody (Encoders.credentials credentials)
+        , expect = expectAccount toMsg
+        }
+
+
+{-| Creates an eigenplay account and logs in with it.
+-}
+register : { email : String, username : String, password : String } -> (Result String String -> msg) -> Cmd msg
+register registration toMsg =
+    Http.post
+        { url = "/auth/register"
+        , body = Http.jsonBody (Encoders.registration registration)
+        , expect = expectAccount toMsg
+        }
+
+
+expectAccount : (Result String String -> msg) -> Http.Expect msg
+expectAccount toMsg =
+    Http.expectStringResponse toMsg <|
+        \response ->
+            case response of
+                Http.GoodStatus_ _ body ->
+                    Decode.decodeString Decoders.authAnswer body
+                        |> Result.mapError (\_ -> refusal 200 body)
+
+                Http.BadStatus_ metadata body ->
+                    Err (refusal metadata.statusCode body)
+
+                Http.Timeout_ ->
+                    Err "Le serveur des comptes ne répond pas."
+
+                Http.NetworkError_ ->
+                    Err "Serveur des comptes injoignable."
+
+                Http.BadUrl_ url ->
+                    Err ("URL invalide : " ++ url)
+
+
+passwordRules : String
+passwordRules =
+    "Mot de passe : 8 caractères au moins, dont une minuscule, une majuscule et un chiffre."
+
+
+{-| Reason to show for a login or sign-up refused with `status`, from the
+`{"error": …}` body of the account server.
+-}
+refusal : Int -> String -> String
+refusal status body =
+    let
+        reason =
+            Decode.decodeString (Decode.field "error" Decode.string) body
+                |> Result.withDefault ""
+    in
+    if status == 429 then
+        "Trop d'essais : réessaie dans une minute."
+
+    else if status == 401 && reason == "Account uses OAuth login only" then
+        "Ce compte n'a pas de mot de passe : connecte-toi sur eigenplay.com."
+
+    else if status == 401 then
+        "E-mail ou mot de passe incorrect."
+
+    else if status == 409 then
+        "Cet e-mail a déjà un compte : connecte-toi."
+
+    else if String.startsWith "Password" reason then
+        passwordRules
+
+    else if String.startsWith "Username" reason then
+        "Le pseudo doit faire de 3 à 30 caractères."
+
+    else if String.startsWith "Invalid email" reason then
+        "Adresse e-mail invalide."
+
+    else
+        "Connexion impossible (" ++ String.fromInt status ++ ") : réessaie plus tard."
 
 
 {-| Ends the eigenplay session on every eigenplay site.

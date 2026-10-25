@@ -1,4 +1,4 @@
-module Decoders exposing (account, aiTurn, analysis, color, game, move, savedSeat, seatGrant, sessionView)
+module Decoders exposing (account, aiTurn, analysis, authAnswer, color, game, move, savedSeat, seatGrant, sessionView)
 
 import Json.Decode as Decode exposing (Decoder)
 import Types exposing (AiTurn, Analysis, Cell, Color(..), Floor, Game, Line, Move, MoveAnalysis, Player, SavedSeat, SeatGrant, SeatKind(..), SeatView, SessionView)
@@ -145,6 +145,13 @@ seatView =
 account : Decoder String
 account =
     Decode.field "username" Decode.string
+
+
+{-| Name of the account a login or sign-up answers with.
+-}
+authAnswer : Decoder String
+authAnswer =
+    Decode.field "user" account
 
 
 sessionView : Decoder SessionView
