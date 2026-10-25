@@ -63,7 +63,7 @@ impl<P: PlayoutPolicy> Evaluator for Playout<P> {
         let final_state = self.play_out(game);
         let value = final_state
             .outcome()
-            .map_or_else(|| position_value(&final_state), Value::from_outcome);
+            .map_or_else(|| position_value(&final_state), |_| Value::of_finished(&final_state));
         Evaluation {
             value,
             priors: Vec::new(),
@@ -84,7 +84,7 @@ mod tests {
         while let Some(&chosen) = game.legal_moves().first() {
             game.play(chosen).expect("legal move");
         }
-        let expected = Value::from_outcome(game.outcome().expect("game is over"));
+        let expected = Value::of_finished(&game);
 
         assert_eq!(finisher.evaluate(game, &[]).value, expected);
     }

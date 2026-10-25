@@ -187,6 +187,20 @@ impl Game {
         self.outcome
     }
 
+    /// Players with the best score, then the most complete rows: the winner
+    /// alone, or every player sharing a draw.
+    #[must_use]
+    pub fn leaders(&self) -> Vec<PlayerId> {
+        let ranking = |player: PlayerId| {
+            let board = self.board(player);
+            (board.score(), board.wall().complete_row_count())
+        };
+        let best = self.players().map(ranking).max();
+        self.players()
+            .filter(|&player| Some(ranking(player)) == best)
+            .collect()
+    }
+
     /// Replaces the generator for every future draw, keeping the position.
     ///
     /// Tree search calls this on each copy of the game so that it never
@@ -292,16 +306,8 @@ impl Game {
 
     /// Highest score wins; ties go to the most complete rows.
     fn decide_outcome(&self) -> Outcome {
-        let ranking = |player: PlayerId| {
-            let board = self.board(player);
-            (board.score(), board.wall().complete_row_count())
-        };
-        let best = self.players().map(ranking).max();
-        let mut leaders = self
-            .players()
-            .filter(|&player| Some(ranking(player)) == best);
-        match (leaders.next(), leaders.next()) {
-            (Some(winner), None) => Outcome::Winner(winner),
+        match self.leaders()[..] {
+            [winner] => Outcome::Winner(winner),
             _ => Outcome::Draw,
         }
     }
@@ -733,6 +739,22 @@ mod tests {
             game.players()
                 .any(|player| game.board(player).wall().has_complete_row())
         );
+    }
+
+    #[test]
+    fn tied_players_share_the_lead() {
+        let game = Game::with_players(3, 97).expect("valid player count");
+
+        assert_eq!(game.leaders(), game.players().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn lone_leader_heads_the_ranking() {
+        let mut game = Game::with_players(4, 101).expect("valid player count");
+        let last = game.players().nth(3).expect("four players");
+        game.boards[last.index()] = board_with_wall(&first_row_cells()[..2]);
+
+        assert_eq!(game.leaders(), vec![last]);
     }
 
     #[test]

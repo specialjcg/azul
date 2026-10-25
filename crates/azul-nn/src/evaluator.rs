@@ -88,8 +88,8 @@ impl NetworkEvaluator {
         requests
             .iter()
             .map(|request| match request.game.outcome() {
-                Some(outcome) => Evaluation {
-                    value: Value::from_outcome(outcome),
+                Some(_) => Evaluation {
+                    value: Value::of_finished(&request.game),
                     priors: Vec::new(),
                 },
                 None => {
@@ -301,10 +301,10 @@ mod tests {
         while let Some(&chosen) = game.legal_moves().first() {
             game.play(chosen).expect("legal move");
         }
-        let outcome = game.outcome().expect("game is over");
+        let expected = Value::of_finished(&game);
 
         let evaluation = evaluator().evaluate(game, &[]);
 
-        assert_eq!(evaluation.value, Value::from_outcome(outcome));
+        assert_eq!(evaluation.value, expected);
     }
 }

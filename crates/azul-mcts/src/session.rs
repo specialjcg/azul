@@ -5,7 +5,7 @@ use azul_engine::{Game, Move};
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::Rng;
 
-use crate::search::{MoveStats, SearchConfig, SearchReport, Selection};
+use crate::search::{MoveStats, Rivalry, SearchConfig, SearchReport, Selection};
 use crate::tree::{Edge, NodeId, Tree};
 use crate::{Evaluation, Value};
 
@@ -110,7 +110,8 @@ impl SearchSession {
             }
             Pending::Leaf(leaf) => {
                 self.tree.set_priors(leaf, &evaluation.priors);
-                backpropagate(&mut self.tree, leaf, evaluation.value);
+                let value = perceived(self.config.rivalry, &self.root, evaluation.value);
+                backpropagate(&mut self.tree, leaf, value);
                 self.simulations += 1;
             }
         }
@@ -227,6 +228,14 @@ fn expand(
     tree.add_child(parent, edge_index, mover, next_moves)
 }
 
+/// `value` as the players of `root` are assumed to see it.
+fn perceived(rivalry: Rivalry, root: &Game, value: Value) -> Value {
+    match rivalry {
+        Rivalry::MaxN => value,
+        Rivalry::Paranoid => value.against(root.current_player(), root.players()),
+    }
+}
+
 fn backpropagate(tree: &mut Tree, leaf: NodeId, value: Value) {
     let mut current = Some(leaf);
     while let Some(id) = current {
@@ -265,6 +274,7 @@ fn report(tree: &Tree) -> SearchReport {
 mod tests {
     use super::*;
     use crate::RootNoise;
+    use azul_engine::PlayerId;
     use rand_chacha::rand_core::SeedableRng;
 
     const ITERATIONS: u32 = 20;
@@ -348,5 +358,43 @@ mod tests {
         let mut search = session(Selection::Uct);
         let _first = search.request();
         let _second = search.request();
+    }
+
+    fn three_player_root() -> Game {
+        let mut game = Game::with_players(3, 5).expect("valid player count");
+        let opening = game.legal_moves()[0];
+        game.play(opening).expect("legal move");
+        game
+    }
+
+    #[test]
+    fn max_n_keeps_each_player_share() {
+        let value = Value::from_shares([0.2, 0.5, 0.3, 0.0]);
+
+        assert_eq!(perceived(Rivalry::MaxN, &three_player_root(), value), value);
+    }
+
+    #[test]
+    fn paranoid_opponents_play_against_the_root_player() {
+        let root = three_player_root();
+        let value = Value::from_shares([0.2, 0.7, 0.1, 0.0]);
+
+        let seen = perceived(Rivalry::Paranoid, &root, value);
+
+        assert_eq!(root.current_player(), PlayerId::SECOND);
+        assert!((seen.for_player(PlayerId::SECOND) - 0.7).abs() < 1e-12);
+        assert!((seen.for_player(PlayerId::FIRST) - 0.3).abs() < 1e-12);
+    }
+
+    #[test]
+    fn four_player_search_spends_every_iteration() {
+        let game = Game::with_players(4, 6).expect("valid player count");
+        let config = SearchConfig {
+            iterations: ITERATIONS,
+            ..SearchConfig::default()
+        };
+        let mut search = SearchSession::new(config, game, ChaCha8Rng::seed_from_u64(7));
+
+        assert_eq!(run(&mut search), ITERATIONS);
     }
 }

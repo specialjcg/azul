@@ -13,6 +13,7 @@ fn puct_with_playouts(seed: u64) -> Box<dyn Agent> {
         exploration: 1.5,
         selection: Selection::Puct,
         root_noise: None,
+        ..SearchConfig::default()
     };
     let policy = GreedyPolicy::new(seed, GreedyPolicy::DEFAULT_EXPLORATION_RATE);
     let evaluator = Playout::new(policy, Horizon::Rounds(1));

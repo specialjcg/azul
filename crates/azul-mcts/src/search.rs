@@ -15,6 +15,16 @@ pub enum Selection {
     Puct,
 }
 
+/// What each player of a game of three or more is assumed to play for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Rivalry {
+    /// max^n: everyone plays for their own share of the win.
+    #[default]
+    MaxN,
+    /// Paranoid: everyone else plays against the player to move at the root.
+    Paranoid,
+}
+
 /// Tunable search parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SearchConfig {
@@ -26,6 +36,8 @@ pub struct SearchConfig {
     pub selection: Selection,
     /// Noise mixed into the root priors, for self-play only.
     pub root_noise: Option<RootNoise>,
+    /// Goal of the other players; the same either way with two players.
+    pub rivalry: Rivalry,
 }
 
 impl SearchConfig {
@@ -40,6 +52,7 @@ impl SearchConfig {
             exploration: Self::PUCT_EXPLORATION,
             selection: Selection::Puct,
             root_noise: None,
+            rivalry: Rivalry::MaxN,
         }
     }
 }
@@ -51,6 +64,7 @@ impl Default for SearchConfig {
             exploration: std::f64::consts::SQRT_2,
             selection: Selection::Uct,
             root_noise: None,
+            rivalry: Rivalry::MaxN,
         }
     }
 }
@@ -163,6 +177,7 @@ mod tests {
             exploration: 1.5,
             selection: Selection::Puct,
             root_noise: None,
+            rivalry: Rivalry::MaxN,
         };
         Mcts::new(config, FavouriteMove(favourite), 6).search(game)
     }

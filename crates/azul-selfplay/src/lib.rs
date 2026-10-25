@@ -198,8 +198,8 @@ impl SelfPlayGame {
     /// If the game is not over.
     #[must_use]
     pub fn into_samples(self) -> Vec<Sample> {
-        let outcome = self.game.outcome().expect("samples are taken at the end");
-        let result = Value::from_outcome(outcome);
+        assert!(self.game.outcome().is_some(), "samples are taken at the end");
+        let result = Value::of_finished(&self.game);
         self.visited
             .into_iter()
             .map(|(position, policy, mover, searched)| Sample {
@@ -366,12 +366,7 @@ mod tests {
     }
 
     const CONCURRENT: ConcurrentConfig = ConcurrentConfig {
-        search: SearchConfig {
-            iterations: 12,
-            exploration: 1.5,
-            selection: azul_mcts::Selection::Puct,
-            root_noise: None,
-        },
+        search: SearchConfig::puct(12),
         playout_cap: None,
         sampled_moves: 4,
         concurrency: 3,

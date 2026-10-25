@@ -20,6 +20,6 @@ pub use agent::{Agent, MctsAgent, RandomAgent};
 pub use evaluator::{Evaluation, Evaluator};
 pub use noise::RootNoise;
 pub use playout::{GreedyPolicy, Horizon, Playout, PlayoutPolicy, UniformPolicy};
-pub use search::{Mcts, MoveStats, SearchConfig, SearchReport, Selection};
+pub use search::{Mcts, MoveStats, Rivalry, SearchConfig, SearchReport, Selection};
 pub use session::{LeafRequest, SearchSession};
 pub use value::Value;

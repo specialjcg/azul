@@ -214,17 +214,12 @@ impl ArenaGame {
 #[cfg(test)]
 mod tests {
     use azul_engine::Move;
-    use azul_mcts::{Agent, Evaluator, Mcts, MctsAgent, Selection, heuristic};
+    use azul_mcts::{Agent, Evaluator, Mcts, MctsAgent, heuristic};
 
     use super::*;
     use crate::play_match;
 
-    const SEARCH: SearchConfig = SearchConfig {
-        iterations: 12,
-        exploration: 1.5,
-        selection: Selection::Puct,
-        root_noise: None,
-    };
+    const SEARCH: SearchConfig = SearchConfig::puct(12);
 
     /// Weaker on purpose, so that the sides differ.
     const SHALLOW: SearchConfig = SearchConfig {
