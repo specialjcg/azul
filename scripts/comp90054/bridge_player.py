@@ -46,24 +46,35 @@ def board(player, has_token):
     }
 
 
-def player_id(index):
-    return ["First", "Second"][index]
+# Our engine keeps room for four seats and nine factories; fewer are in play.
+SEATS = 4
+FACTORIES = 9
+EMPTY_BOARD = {
+    "pattern_lines": ["Empty"] * SIDE,
+    "wall": 0,
+    "floor": {"tiles": [0] * len(COLORS), "has_first_player_token": False},
+    "score": 0,
+}
 
 
 def to_game(state, current):
     """`state` from the COMP90054 engine, `current` to move, as our JSON."""
     holder = state.next_first_player if state.first_player_taken else None
     next_first = state.next_first_player if holder is not None else state.first_player
+    factories = [counts(factory.tiles) for factory in state.factories]
+    boards = [board(player, holder == index) for index, player in enumerate(state.players)]
     return {
-        "boards": [board(player, holder == index) for index, player in enumerate(state.players)],
+        "boards": boards + [EMPTY_BOARD] * (SEATS - len(boards)),
+        "player_count": len(boards),
         "table": {
-            "factories": [counts(factory.tiles) for factory in state.factories],
+            "factories": factories + [[0] * len(COLORS)] * (FACTORIES - len(factories)),
+            "factory_count": len(factories),
             "center": counts(state.centre_pool.tiles),
             "has_first_player_token": not state.first_player_taken,
         },
         "supply": {"bag": counts(state.bag), "lid": counts(state.bag_used)},
-        "current_player": player_id(current),
-        "next_round_first_player": player_id(next_first),
+        "current_player": current,
+        "next_round_first_player": next_first,
         "round": len(state.players[0].player_trace.round_scores),
         "outcome": None,
     }
