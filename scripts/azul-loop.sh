@@ -30,8 +30,8 @@ WINDOW=${WINDOW:-2}
 EXTRA_DATA=${EXTRA_DATA:-faience}
 EPOCHS=${EPOCHS:-10}
 TRAIN_OPTIONS=${TRAIN_OPTIONS:---value-weight 0.5 --weight-decay 0.01 --dropout 0.1}
-ARENA_GAMES=${ARENA_GAMES:-1000}
-SPRT=${SPRT:-0,35}
+ARENA_GAMES=${ARENA_GAMES:-3000}
+SPRT=${SPRT:-0,15}
 # A GPU using more memory than this is taken by someone else.
 BUSY_MIB=${BUSY_MIB:-500}
 
