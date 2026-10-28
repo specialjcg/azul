@@ -63,6 +63,8 @@ pub enum Verdict {
     Continue,
     /// No improvement for `patience` epochs: stop training.
     Stop,
+    /// The loss is not finite: the weights are lost, stop training.
+    Diverged,
 }
 
 /// Stops training once the watched loss has not improved for `patience`
@@ -87,6 +89,9 @@ impl EarlyStopping {
 
     /// Records the loss of one epoch.
     pub fn observe(&mut self, loss: f32) -> Verdict {
+        if !loss.is_finite() {
+            return Verdict::Diverged;
+        }
         if loss < self.best {
             self.best = loss;
             self.stale_epochs = 0;
@@ -263,6 +268,15 @@ mod tests {
 
         assert!((alone.margin - mixed.margin).abs() < 1e-6);
         assert!(alone.margin > 0.0);
+    }
+
+    #[test]
+    fn early_stopping_reports_a_loss_that_is_not_finite_as_diverged() {
+        let mut stopping = EarlyStopping::new(2);
+
+        let verdicts = [0.3, f32::NAN].map(|loss| stopping.observe(loss));
+
+        assert_eq!(verdicts, [Verdict::Improved, Verdict::Diverged]);
     }
 
     #[test]

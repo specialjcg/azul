@@ -111,7 +111,8 @@ train() {
   done
   wait_gpus "${GPUS[0]}"
   CUDA_VISIBLE_DEVICES=${GPUS[0]} "$BIN/azul-train" $TRAIN_OPTIONS \
-    "$mix" "model-gen$k.bpk" "$EPOCHS" "model-gen$best.bpk" > "train-gen$k.log" 2>&1
+    "$mix" "model-gen$k.bpk" "$EPOCHS" "model-gen$best.bpk" > "train-gen$k.log" 2>&1 || return 1
+  [[ -f model-gen$k.bpk ]] || return 1
   touch "gen$k/.train.done"
 }
 
@@ -133,7 +134,12 @@ for _ in $(seq "$GENERATIONS"); do
   selfplay "$k" "$best"
   log "gen$k: training, gen$((k + 1)) self-play ahead"
   selfplay_ahead "$((k + 1))" "$best"
-  train "$k" "$best"
+  if ! train "$k" "$best"; then
+    log "gen$k: training failed, see train-gen$k.log"
+    echo "$(date '+%F %T') gen$k: training failed -> rejected; $(((SECONDS - started) / 60)) min" >> loop.log
+    echo $((k + 1)) > loop-next
+    continue
+  fi
   log "gen$k: arena against gen$best"
   arena "$k" "$best"
 

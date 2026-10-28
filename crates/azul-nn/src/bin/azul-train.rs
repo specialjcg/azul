@@ -155,6 +155,9 @@ fn main() -> Result<()> {
                 );
                 break;
             }
+            Verdict::Diverged => {
+                bail!("epoch {epoch}: validation loss is not finite, training diverged")
+            }
         }
     }
     Ok(())

@@ -261,7 +261,12 @@ impl SelfPlayGame {
 /// for the mover. The result alone is noisy: one lucky draw of tiles decides
 /// it, and the network learns which games were won rather than why.
 #[must_use]
+/// A search value that is not finite, from a network output that overflowed,
+/// leaves the result alone rather than poisoning training.
 pub fn value_target(result: f32, searched: f32) -> f32 {
+    if !searched.is_finite() {
+        return result;
+    }
     f32::midpoint(result, searched)
 }
 
@@ -324,6 +329,12 @@ mod tests {
     fn value_target_is_halfway_between_result_and_search() {
         assert!((value_target(1.0, 0.6) - 0.8).abs() < 1e-6);
         assert!((value_target(0.0, 0.6) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn value_target_falls_back_on_the_result_when_the_search_is_not_finite() {
+        assert_eq!(value_target(1.0, f32::NAN), 1.0);
+        assert_eq!(value_target(0.0, f32::INFINITY), 0.0);
     }
 
     #[test]
