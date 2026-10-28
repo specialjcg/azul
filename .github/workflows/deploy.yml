@@ -50,6 +50,7 @@ jobs:
           sed -e "s|\"elm\\.js\"|\"elm.js?v=${GITHUB_SHA}\"|" \
               -e "s|\"style\\.css\"|\"style.css?v=${GITHUB_SHA}\"|" \
               -e "s|\"ai-worker\\.js\"|\"ai-worker.js?v=${GITHUB_SHA}\"|" \
+              -e "s|network: \"dev\"|network: \"${MODEL_RELEASE#model-}\"|" \
               static/index.html > dist/index.html
           sed -e "s|\"\\./pkg/|\"./pkg-${GITHUB_SHA}/|" static/ai-worker.js > dist/ai-worker.js
           tar czf ../static.tgz -C dist .

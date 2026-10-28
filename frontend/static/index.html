@@ -17,7 +17,7 @@
     try { seat = JSON.parse(sessionStorage.getItem(seatKey)); } catch (_) {}
     const app = Elm.Main.init({
       node: document.getElementById("app"),
-      flags: { origin: location.origin, hash: location.hash, seat },
+      flags: { origin: location.origin, hash: location.hash, seat, network: "dev" },
     });
     app.ports.saveSeat.subscribe((kept) => {
       try {

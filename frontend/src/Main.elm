@@ -75,6 +75,7 @@ type alias Model =
     , online : Maybe Session.Model
     , account : Maybe String
     , login : Maybe Login.Model
+    , network : Maybe String
     }
 
 
@@ -134,6 +135,22 @@ flagsDecoder =
         (Decode.maybe (Decode.field "seat" Decoders.savedSeat))
 
 
+{-| The generation of the network the server plays, which the deployment
+writes into the page in place of "dev".
+-}
+networkName : Decode.Value -> Maybe String
+networkName value =
+    case Decode.decodeValue (Decode.field "network" Decode.string) value of
+        Ok "dev" ->
+            Nothing
+
+        Ok name ->
+            Just name
+
+        Err _ ->
+            Nothing
+
+
 init : Decode.Value -> ( Model, Cmd Msg )
 init value =
     let
@@ -167,6 +184,7 @@ init value =
       , online = online
       , account = Nothing
       , login = Nothing
+      , network = networkName value
       }
     , Cmd.batch [ Api.newGame GotGame, Api.me GotAccount, onlineCmd ]
     )
@@ -655,7 +673,16 @@ headerView : Model -> Html Msg
 headerView model =
     header [ class "header" ]
         [ h1 [] [ text "Azul" ]
-        , span [ class "muted" ] [ text "contre le réseau gen11 (PUCT)" ]
+        , span [ class "muted" ]
+            [ text
+                (case model.network of
+                    Just name ->
+                        "contre le réseau " ++ name ++ " (PUCT)"
+
+                    Nothing ->
+                        "contre le réseau (PUCT)"
+                )
+            ]
         , div [ class "controls" ]
             ([ label []
                 [ text "IA "
