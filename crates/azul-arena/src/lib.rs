@@ -206,6 +206,7 @@ impl MatchResult {
 #[cfg(test)]
 mod tests {
     use azul_mcts::RandomAgent;
+    use azul_nn::{AzulNet, ModelConfig, NetworkEvaluator, default_device};
 
     use super::*;
 
@@ -284,6 +285,27 @@ mod tests {
         let result = play_table_match(random, random, 3, 7, 2);
 
         assert_eq!(result.games(), 7);
+    }
+
+    #[test]
+    fn network_plays_a_four_player_match() {
+        let network = AzulNet::new(
+            ModelConfig {
+                width: 32,
+                layers: 1,
+                heads: 4,
+                dropout: 0.0,
+            },
+            &default_device(),
+        );
+        let network = PreparedAgent::Puct {
+            iterations: 4,
+            evaluator: Box::new(NetworkEvaluator::new(network, default_device())),
+        };
+
+        let result = play_table_match(|seed| network.build(seed), random, 4, 4, 2);
+
+        assert_eq!(result.games(), 4);
     }
 
     #[test]

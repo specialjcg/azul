@@ -2,8 +2,8 @@
 //! agents being `random`, `greedy`, `mcts:<iterations>` or `puct:<iterations>:<model-file>`.
 //!
 //! With `--players` (2 by default, at most 4), the contender faces that many
-//! players less one copies of the opponent; networks only play two-player
-//! games.
+//! players less one copies of the opponent; two networks only face each
+//! other in two-player games.
 //!
 //! Two `puct` agents play `<n>` games at once (256 by default), the leaves
 //! of each side evaluated together on the default device (in half
@@ -50,10 +50,8 @@ fn main() -> Result<()> {
         (&contender, &opponent),
         (PreparedAgent::Puct { .. }, PreparedAgent::Puct { .. })
     );
-    let uses_network = |agent: &PreparedAgent| matches!(agent, PreparedAgent::Puct { .. });
-    if arguments.players != DEFAULT_PLAYERS && (uses_network(&contender) || uses_network(&opponent))
-    {
-        bail!("puct agents only play two-player games");
+    if networks && arguments.players != DEFAULT_PLAYERS {
+        bail!("two puct agents only play two-player games");
     }
     let result = if networks {
         let concurrency = arguments.concurrency.unwrap_or(DEFAULT_CONCURRENCY);
