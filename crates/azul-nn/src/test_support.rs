@@ -17,7 +17,7 @@ pub(crate) const SMALL: ModelConfig = ModelConfig {
     dropout: 0.0,
 };
 
-/// Opening position of `seed`, uniform policy over legal moves, even value.
+/// Two-player opening of `seed`, uniform policy over legal moves, even value.
 pub(crate) fn opening_sample(seed: u64) -> Sample {
     let game = Game::new(seed);
     let mask = legal_mask(&game);
@@ -31,7 +31,7 @@ pub(crate) fn opening_sample(seed: u64) -> Sample {
     Sample {
         position: encode(&game),
         policy,
-        value: 0.5,
+        value: [0.5, 0.5, 0.0, 0.0],
         margin: Some(0.0),
     }
 }

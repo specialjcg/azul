@@ -1,4 +1,5 @@
 use azul_encoding::{FEATURE_COUNT, MOVE_SLOTS, Position, Sample, TOKEN_COUNT, TOKEN_TYPES};
+use azul_engine::MAX_PLAYER_COUNT;
 use burn::prelude::*;
 
 /// Samples stacked into tensors.
@@ -10,7 +11,8 @@ pub struct Batch {
     pub token_types: Tensor<2, Int>,
     /// Visit shares, `[batch, MOVE_SLOTS]`.
     pub policy: Tensor<2>,
-    /// Results for the player to move, `[batch, 1]`.
+    /// Share of the win of every seat, the player to move first,
+    /// `[batch, MAX_PLAYER_COUNT]`.
     pub value: Tensor<2>,
     /// Margin targets, 0 where unknown, `[batch, 1]`.
     pub margin: Tensor<2>,
@@ -28,7 +30,7 @@ impl Batch {
         let positions: Vec<&Position> = samples.iter().map(|sample| &sample.position).collect();
         let (tokens, token_types) = position_tensors(&positions, device);
         let policy: Vec<f32> = samples.iter().flat_map(|sample| sample.policy).collect();
-        let value: Vec<f32> = samples.iter().map(|sample| sample.value).collect();
+        let value: Vec<f32> = samples.iter().flat_map(|sample| sample.value).collect();
         let margin: Vec<f32> = samples
             .iter()
             .map(|sample| sample.margin.unwrap_or(0.0))
@@ -41,7 +43,7 @@ impl Batch {
             tokens,
             token_types,
             policy: Tensor::from_data(TensorData::new(policy, [count, MOVE_SLOTS]), device),
-            value: Tensor::from_data(TensorData::new(value, [count, 1]), device),
+            value: Tensor::from_data(TensorData::new(value, [count, MAX_PLAYER_COUNT]), device),
             margin: Tensor::from_data(TensorData::new(margin, [count, 1]), device),
             margin_known: Tensor::from_data(TensorData::new(margin_known, [count, 1]), device),
             margin_count: samples
@@ -90,13 +92,13 @@ mod tests {
         assert_eq!(batch.tokens.dims(), [3, TOKEN_COUNT, FEATURE_COUNT]);
         assert_eq!(batch.token_types.dims(), [3, TOKEN_COUNT]);
         assert_eq!(batch.policy.dims(), [3, MOVE_SLOTS]);
-        assert_eq!(batch.value.dims(), [3, 1]);
+        assert_eq!(batch.value.dims(), [3, MAX_PLAYER_COUNT]);
     }
 
     #[test]
     fn keeps_value_targets() {
         let mut sample = opening_sample(1);
-        sample.value = 1.0;
+        sample.value = [1.0, 0.0, 0.0, 0.0];
 
         let values: Vec<f32> = Batch::new(&[sample], &device())
             .value
@@ -104,7 +106,7 @@ mod tests {
             .try_to_vec()
             .expect("tensor holds f32");
 
-        assert_eq!(values, vec![1.0]);
+        assert_eq!(values, vec![1.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]

@@ -1,7 +1,11 @@
 //! Replays a record through our engine, checking every move and the result.
 
-use azul_encoding::{MOVE_SLOTS, Sample, encode, final_margin, move_from_slot, slot_of};
-use azul_engine::{Color, Deal, DealError, Game, IllegalMove, Move, Outcome, PlayerId, TileCounts};
+use azul_encoding::{
+    MOVE_SLOTS, Sample, encode, final_margin, move_from_slot, seats, slot_from_two_player, slot_of,
+};
+use azul_engine::{
+    Color, Deal, DealError, Game, IllegalMove, MAX_PLAYER_COUNT, Move, Outcome, PlayerId, TileCounts,
+};
 use thiserror::Error;
 
 use crate::record::COLOR_COUNT;
@@ -98,7 +102,10 @@ pub fn replay(record: &FaienceGame) -> Result<Replay, ReplayError> {
             apply_deal(&mut game, record, dealt_round)?;
         }
         let ply = recorded.ply;
-        let played = move_from_slot(recorded.action).ok_or(ReplayError::UnknownAction {
+        // Records number moves on the two-player grid.
+        let played = slot_from_two_player(recorded.action)
+            .and_then(move_from_slot)
+            .ok_or(ReplayError::UnknownAction {
             ply,
             action: recorded.action,
         })?;
@@ -186,12 +193,21 @@ impl Replay {
                 Sample {
                     position: encode(&replayed.position),
                     policy,
-                    value: result_for(outcome, mover),
+                    value: seat_results(&replayed.position, outcome),
                     margin: Some(final_margin(&self.end, mover)),
                 }
             })
             .collect()
     }
+}
+
+/// Result of every seat of `position`, the mover first.
+fn seat_results(position: &Game, outcome: Outcome) -> [f32; MAX_PLAYER_COUNT] {
+    let mut results = [0.0; MAX_PLAYER_COUNT];
+    for (result, player) in results.iter_mut().zip(seats(position)) {
+        *result = result_for(outcome, player);
+    }
+    results
 }
 
 /// 1 win, 0.5 draw, 0 loss.
@@ -270,8 +286,8 @@ mod tests {
         assert_eq!(first.policy[slot_of(replayed.moves[0].played)], 1.0);
         assert_eq!(first.policy.iter().sum::<f32>(), 1.0);
         // The first player lost 48 to 64.
-        assert_eq!(first.value, 0.0);
-        assert_eq!(samples[1].value, 1.0);
+        assert_eq!(first.value, [0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(samples[1].value, [1.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]
@@ -281,7 +297,7 @@ mod tests {
         let samples = replayed.samples(|mover| mover == PlayerId::SECOND);
 
         assert_eq!(samples[0].policy.iter().sum::<f32>(), 0.0);
-        assert_eq!(samples[0].value, 0.0);
+        assert_eq!(samples[0].value[0], 0.0);
         assert_eq!(samples[1].policy.iter().sum::<f32>(), 1.0);
     }
 }

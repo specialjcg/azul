@@ -5,8 +5,8 @@
 
 use std::ops::Range;
 
-use azul_encoding::{MOVE_SLOTS, Position, Sample, encode, final_margin, slot_of};
-use azul_engine::{Game, Move, PlayerId};
+use azul_encoding::{MOVE_SLOTS, Position, Sample, encode, final_margin, seats, slot_of};
+use azul_engine::{Game, MAX_PLAYER_COUNT, Move, PlayerId};
 use azul_mcts::{
     Evaluation, Evaluator, GreedyPolicy, Horizon, LeafRequest, Playout, SearchConfig, SearchReport,
     SearchSession, Value,
@@ -118,9 +118,9 @@ pub fn play_concurrently(
     }
 }
 
-/// A position as recorded before its move: encoding, visit shares, mover.
-/// Position, visit shares, mover, and the search's value for the mover.
-type Visited = (Position, [f32; MOVE_SLOTS], PlayerId, f32);
+/// A position as recorded before its move: encoding, visit shares, players
+/// in seat order (the mover first), and the search's value for the mover.
+type Visited = (Position, [f32; MOVE_SLOTS], Vec<PlayerId>, f32);
 
 /// One self-play game driven leaf by leaf, so that the leaves of many games
 /// can be evaluated together.
@@ -191,7 +191,7 @@ impl SelfPlayGame {
             .resolve(evaluation);
     }
 
-    /// One sample per move, valued with [`value_target`].
+    /// One sample per move, valued with [`value_targets`].
     ///
     /// # Panics
     ///
@@ -205,11 +205,17 @@ impl SelfPlayGame {
         let result = Value::of_finished(&self.game);
         self.visited
             .into_iter()
-            .map(|(position, policy, mover, searched)| Sample {
-                position,
-                policy,
-                value: value_target(result.for_player(mover) as f32, searched),
-                margin: Some(final_margin(&self.game, mover)),
+            .map(|(position, policy, seats, searched)| {
+                let results: Vec<f32> = seats
+                    .iter()
+                    .map(|&player| result.for_player(player) as f32)
+                    .collect();
+                Sample {
+                    position,
+                    policy,
+                    value: value_targets(&results, searched),
+                    margin: Some(final_margin(&self.game, seats[0])),
+                }
             })
             .collect()
     }
@@ -230,7 +236,7 @@ impl SelfPlayGame {
             self.visited.push((
                 encode(&self.game),
                 visit_shares(&report),
-                self.game.current_player(),
+                seats(&self.game).collect(),
                 report.value() as f32,
             ));
         }
@@ -268,6 +274,28 @@ pub fn value_target(result: f32, searched: f32) -> f32 {
         return result;
     }
     f32::midpoint(result, searched)
+}
+
+/// Value targets of every seat, the mover first, from the final `results`
+/// of the seats in play and the `searched` root value for the mover (see
+/// [`value_target`]). The other seats share what the mover is not expected
+/// to win in proportion to their results, evenly when they all lost.
+#[must_use]
+pub fn value_targets(results: &[f32], searched: f32) -> [f32; MAX_PLAYER_COUNT] {
+    let mover = value_target(results[0], searched);
+    let others = &results[1..];
+    let others_total: f32 = others.iter().sum();
+    let mut targets = [0.0; MAX_PLAYER_COUNT];
+    targets[0] = mover;
+    for (target, &result) in targets[1..].iter_mut().zip(others) {
+        let share = if others_total > 0.0 {
+            result / others_total
+        } else {
+            1.0 / others.len() as f32
+        };
+        *target = share * (1.0 - mover);
+    }
+    targets
 }
 
 /// Uniform draw in `[0, 1)`.
@@ -344,21 +372,44 @@ mod tests {
         assert!(
             samples
                 .iter()
-                .all(|sample| (0.0..=1.0).contains(&sample.value))
+                .all(|sample| (0.0..=1.0).contains(&sample.value[0]))
         );
         assert!(
             samples
                 .iter()
-                .any(|sample| ![0.0, 0.5, 1.0].contains(&sample.value))
+                .any(|sample| ![0.0, 0.5, 1.0].contains(&sample.value[0]))
         );
+    }
+
+    #[test]
+    fn value_targets_of_two_players_add_up_to_one() {
+        assert_eq!(value_targets(&[1.0, 0.0], 0.6), [0.8, 0.2, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn other_seats_share_the_rest_by_their_results() {
+        let targets = value_targets(&[0.0, 0.5, 0.5, 0.0], 0.4);
+
+        let expected = [0.2, 0.4, 0.4, 0.0];
+        for (target, expected) in targets.iter().zip(expected) {
+            assert!((target - expected).abs() < 1e-6, "{targets:?}");
+        }
+    }
+
+    #[test]
+    fn other_seats_split_the_rest_evenly_when_the_mover_won() {
+        let targets = value_targets(&[1.0, 0.0, 0.0], 0.4);
+
+        assert!((targets[1] - 0.15).abs() < 1e-6 && (targets[2] - 0.15).abs() < 1e-6);
+        assert_eq!(targets[3], 0.0);
     }
 
     #[test]
     fn both_sides_are_recorded_with_opposite_results() {
         let samples = play_game(CONFIG, 3);
 
-        let winning = samples.iter().filter(|sample| sample.value > 0.5).count();
-        let losing = samples.iter().filter(|sample| sample.value < 0.5).count();
+        let winning = samples.iter().filter(|sample| sample.value[0] > 0.5).count();
+        let losing = samples.iter().filter(|sample| sample.value[0] < 0.5).count();
         assert!(winning > 0 && losing > 0);
     }
 

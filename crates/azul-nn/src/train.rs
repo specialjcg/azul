@@ -33,7 +33,8 @@ impl Default for TrainConfig {
 pub struct Losses {
     /// Cross-entropy between visit shares and predicted move distribution.
     pub policy: f32,
-    /// Squared error of the predicted win probability.
+    /// Squared error of the predicted share of the win, averaged over the
+    /// seats in play.
     pub value: f32,
     /// Squared error of the predicted margin, over samples that know it.
     pub margin: f32,
@@ -185,8 +186,10 @@ impl LossTensors {
             .sum_dim(1)
             .mean()
             .neg();
-        let value = (prediction.value - batch.value.clone())
-            .powf_scalar(2.0)
+        let seat_count = prediction.seats.clone().sum_dim(1);
+        let value = ((prediction.value - batch.value.clone()).powf_scalar(2.0) * prediction.seats)
+            .sum_dim(1)
+            .div(seat_count)
             .mean();
         let margin = ((prediction.margin - batch.margin.clone()).powf_scalar(2.0)
             * batch.margin_known.clone())
@@ -310,9 +313,15 @@ mod tests {
             .into_data()
             .try_to_vec()
             .expect("logits are f32");
-        let top = (0..MOVE_SLOTS)
-            .max_by(|&left, &right| logits[left].total_cmp(&logits[right]))
-            .expect("slots exist");
+        // First of the highest logits, as argmax picks it: the absent
+        // factories share their logits.
+        let top = (0..MOVE_SLOTS).fold(0, |best, slot| {
+            if logits[slot] > logits[best] {
+                slot
+            } else {
+                best
+            }
+        });
         let other = (top + 1) % MOVE_SLOTS;
 
         let batch = Batch::new(&[one_hot(top), one_hot(other)], &device);
@@ -330,7 +339,11 @@ mod tests {
                 let first_legal = sample.policy.iter().position(|&share| share > 0.0);
                 sample.policy = [0.0; MOVE_SLOTS];
                 sample.policy[first_legal.expect("openings have legal moves")] = 1.0;
-                sample.value = if seed % 2 == 0 { 1.0 } else { 0.0 };
+                sample.value = if seed % 2 == 0 {
+                    [1.0, 0.0, 0.0, 0.0]
+                } else {
+                    [0.0, 1.0, 0.0, 0.0]
+                };
                 sample.margin = Some(if seed % 2 == 0 { 0.8 } else { -0.8 });
                 sample
             })

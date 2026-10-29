@@ -12,13 +12,18 @@ pub fn margin_target(own: u16, opponent: u16) -> f32 {
     ((f32::from(own) - f32::from(opponent)) / MARGIN_SCALE).tanh()
 }
 
-/// Margin target of `player` in a finished `game`.
+/// Margin target of `player` in a finished `game`, against the best of the
+/// other players.
 #[must_use]
 pub fn final_margin(game: &Game, player: PlayerId) -> f32 {
-    margin_target(
-        game.board(player).score().value(),
-        game.board(player.opponent()).score().value(),
-    )
+    let score = |player: PlayerId| game.board(player).score().value();
+    let best_other = game
+        .players()
+        .filter(|&other| other != player)
+        .map(score)
+        .max()
+        .expect("games have two players or more");
+    margin_target(score(player), best_other)
 }
 
 #[cfg(test)]

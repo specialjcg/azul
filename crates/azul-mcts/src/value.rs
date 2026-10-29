@@ -33,7 +33,8 @@ impl Value {
     }
 
     /// Value from one expected share per seat.
-    pub(crate) const fn from_shares(shares: [f64; MAX_PLAYER_COUNT]) -> Self {
+    #[must_use]
+    pub const fn from_shares(shares: [f64; MAX_PLAYER_COUNT]) -> Self {
         Self(shares)
     }
 

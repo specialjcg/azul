@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use azul_encoding::{MOVE_SLOTS, Position, encode, slot_of};
-use azul_engine::{Game, Move, PlayerId};
+use azul_encoding::{MOVE_SLOTS, Position, encode, seats, slot_of};
+use azul_engine::{Game, MAX_PLAYER_COUNT, Move};
 use azul_mcts::{Evaluation, Evaluator, LeafRequest, Value};
 use burn::module::{Module, ModuleMapper, Param};
 use burn::prelude::*;
@@ -11,7 +11,8 @@ use burn::tensor::{DType, FloatDType};
 use crate::batch::position_tensors;
 use crate::{AzulNet, ModelConfig};
 
-/// Judges leaves with the network: win probability and move priors.
+/// Judges leaves with the network: share of the win of every player and
+/// move priors.
 #[derive(Debug, Clone)]
 pub struct NetworkEvaluator {
     network: AzulNet,
@@ -93,16 +94,16 @@ impl NetworkEvaluator {
                     priors: Vec::new(),
                 },
                 None => {
-                    let (mover_value, logits) =
+                    let (seat_values, logits) =
                         predictions.next().expect("one prediction per open game");
-                    from_prediction(request, mover_value, &logits)
+                    from_prediction(request, &seat_values, &logits)
                 }
             })
             .collect()
     }
 
-    /// Win probability of the player to move and move logits, per position.
-    fn predict(&self, positions: &[Position]) -> Vec<(f32, Vec<f32>)> {
+    /// Share of the win of every seat and move logits, per position.
+    fn predict(&self, positions: &[Position]) -> Vec<(Vec<f32>, Vec<f32>)> {
         if positions.is_empty() {
             return Vec::new();
         }
@@ -114,7 +115,8 @@ impl NetworkEvaluator {
         let values = floats(prediction.value);
         let logits = floats(prediction.policy_logits);
         values
-            .into_iter()
+            .chunks(MAX_PLAYER_COUNT)
+            .map(<[f32]>::to_vec)
             .zip(logits.chunks(MOVE_SLOTS).map(<[f32]>::to_vec))
             .collect()
     }
@@ -132,15 +134,15 @@ impl Evaluator for NetworkEvaluator {
     }
 }
 
-fn from_prediction(request: &LeafRequest, mover_value: f32, logits: &[f32]) -> Evaluation {
-    let mover_value = f64::from(mover_value);
-    let first_player_value = if request.game.current_player() == PlayerId::FIRST {
-        mover_value
-    } else {
-        1.0 - mover_value
-    };
+/// Evaluation from the seat values of `request`'s position, put back in
+/// turn order.
+fn from_prediction(request: &LeafRequest, seat_values: &[f32], logits: &[f32]) -> Evaluation {
+    let mut shares = [0.0; MAX_PLAYER_COUNT];
+    for (player, &value) in seats(&request.game).zip(seat_values) {
+        shares[player.index()] = f64::from(value);
+    }
     Evaluation {
-        value: Value::for_first_player(first_player_value),
+        value: Value::from_shares(shares),
         priors: softmax_over(logits, &request.moves),
     }
 }
@@ -183,6 +185,8 @@ fn softmax_over(logits: &[f32], moves: &[Move]) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    use azul_engine::PlayerId;
+
     use super::*;
     use crate::test_support::{SMALL, device};
 
@@ -230,6 +234,28 @@ mod tests {
 
         let for_mover = evaluation.value.for_player(PlayerId::SECOND);
         assert!((for_mover - f64::from(raw[0])).abs() < 1e-6);
+    }
+
+    #[test]
+    fn seat_values_go_back_to_their_players() {
+        let mut evaluator = evaluator();
+        let mut game = Game::with_players(3, 5).expect("three players");
+        game.play(game.legal_moves()[0]).expect("legal move");
+        let (tokens, token_types) = position_tensors(&[&encode(&game)], &evaluator.device);
+        let raw: Vec<f32> = evaluator
+            .network
+            .forward(tokens, token_types)
+            .value
+            .into_data()
+            .try_to_vec()
+            .expect("tensor holds f32");
+
+        let value = evaluator.evaluate(game, &[]).value;
+
+        let players = [1, 2, 0].map(|index| PlayerId::new(index).expect("seat index"));
+        for (player, &seat_value) in players.iter().zip(&raw) {
+            assert!((value.for_player(*player) - f64::from(seat_value)).abs() < 1e-6);
+        }
     }
 
     fn finished_game() -> Game {

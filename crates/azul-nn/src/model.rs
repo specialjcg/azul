@@ -1,4 +1,8 @@
-use azul_encoding::{FEATURE_COUNT, MOVE_SLOTS, MOVES_PER_SOURCE, SOURCE_COUNT, TOKEN_TYPE_COUNT};
+use azul_encoding::{
+    FEATURE_COUNT, GLOBAL_TOKEN, LEGACY_ROLES, LEGACY_TOKEN_TYPE_COUNT, MOVE_SLOTS,
+    MOVES_PER_SOURCE, PLAYER_COUNT_FEATURE, SOURCE_COUNT, TOKEN_TYPE_COUNT,
+};
+use azul_engine::MAX_PLAYER_COUNT;
 use burn::nn::transformer::{
     TransformerEncoder, TransformerEncoderConfig, TransformerEncoderInput,
 };
@@ -8,10 +12,15 @@ use std::path::Path;
 use burn::prelude::*;
 use burn::store::{ModuleRecord, RecordError};
 use burn::tensor::Bytes;
-use burn::tensor::activation::sigmoid;
+use burn::module::Param;
+use burn::tensor::activation::softmax;
 
 /// Feed-forward width of each transformer layer, relative to the token width.
 const FEED_FORWARD_RATIO: usize = 4;
+/// Logit penalty that rules a seat out of play: its share of the win is 0.
+const ABSENT_SEAT_PENALTY: f32 = 1e4;
+/// Player count flags of the global token: two, three, four players.
+const PLAYER_COUNT_FLAGS: usize = MAX_PLAYER_COUNT - 1;
 
 /// Network size.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,8 +51,11 @@ impl Default for ModelConfig {
 pub struct Prediction {
     /// Unnormalized move scores, `[batch, MOVE_SLOTS]`.
     pub policy_logits: Tensor<2>,
-    /// Win probability of the player to move, `[batch, 1]`.
+    /// Expected share of the win of every seat, the player to move first,
+    /// 0 for seats out of play, `[batch, MAX_PLAYER_COUNT]`.
     pub value: Tensor<2>,
+    /// 1 for every seat in play, else 0, `[batch, MAX_PLAYER_COUNT]`.
+    pub seats: Tensor<2>,
     /// Final score difference for the player to move, squashed into
     /// `-1..=1` as [`azul_encoding::margin_target`] does, `[batch, 1]`.
     pub margin: Tensor<2>,
@@ -82,7 +94,7 @@ impl AzulNet {
             trunk: trunk.init(device),
             policy_head: LinearConfig::new(config.width, MOVES_PER_SOURCE).init(device),
             value_hidden: LinearConfig::new(config.width, config.width).init(device),
-            value_output: LinearConfig::new(config.width, 1).init(device),
+            value_output: LinearConfig::new(config.width, MAX_PLAYER_COUNT).init(device),
             margin_output: Some(LinearConfig::new(config.width, 1).init(device)),
             activation: Relu::new(),
         }
@@ -91,6 +103,7 @@ impl AzulNet {
     /// Predicts from `tokens` `[batch, TOKEN_COUNT, FEATURE_COUNT]` and the
     /// matching token roles `[batch, TOKEN_COUNT]`.
     pub fn forward(&self, tokens: Tensor<3>, token_types: Tensor<2, Int>) -> Prediction {
+        let seats = seats_in_play(tokens.clone());
         let embedded = self.feature_projection.forward(tokens)
             + self.token_type_embedding.forward(token_types);
         let encoded = self.trunk.forward(TransformerEncoderInput::new(embedded));
@@ -105,7 +118,8 @@ impl AzulNet {
 
         let pooled = encoded.mean_dim(1).reshape([batch_size, width]);
         let hidden = self.activation.forward(self.value_hidden.forward(pooled));
-        let value = sigmoid(self.value_output.forward(hidden.clone()));
+        let absent = seats.clone().sub_scalar(1.0).mul_scalar(ABSENT_SEAT_PENALTY);
+        let value = softmax(self.value_output.forward(hidden.clone()) + absent, 1);
         let margin = self
             .margin_output
             .as_ref()
@@ -115,12 +129,14 @@ impl AzulNet {
         Prediction {
             policy_logits,
             value,
+            seats,
             margin,
         }
     }
 
-    /// Loads weights saved by training. Weights saved before the margin head
-    /// existed load too, the margin head keeping its fresh weights.
+    /// Loads weights saved by training. Weights of a two-player network
+    /// load too (see [`Self::from_two_player`]), with or without the margin
+    /// head; a missing margin head keeps its fresh weights.
     ///
     /// # Errors
     ///
@@ -140,21 +156,92 @@ impl AzulNet {
 
     fn load_record(self, record: ModuleRecord) -> Result<Self, RecordError> {
         let fresh_margin = self.margin_output.clone();
-        self.clone()
-            .try_load_record(record.clone())
-            .or_else(|error| {
-                Self {
-                    margin_output: None,
-                    ..self
-                }
-                .try_load_record(record)
-                .map(|network| Self {
-                    margin_output: fresh_margin,
-                    ..network
+        let two_player = self.clone().two_player_shape();
+        self.try_load_record(record.clone()).or_else(|error| {
+            two_player
+                .clone()
+                .try_load_record(record.clone())
+                .or_else(|_| {
+                    Self {
+                        margin_output: None,
+                        ..two_player
+                    }
+                    .try_load_record(record)
+                    .map(|network| Self {
+                        margin_output: fresh_margin,
+                        ..network
+                    })
                 })
+                .map(Self::from_two_player)
                 .map_err(|_| error)
-            })
+        })
     }
+
+    /// Same network with the shapes of a two-player network: 17 token roles
+    /// and a single value output, the mover's win probability.
+    fn two_player_shape(self) -> Self {
+        let [width, _] = self.value_output.weight.dims();
+        let device = self.value_output.weight.device();
+        Self {
+            token_type_embedding: EmbeddingConfig::new(LEGACY_TOKEN_TYPE_COUNT, width)
+                .init(&device),
+            value_output: LinearConfig::new(width, 1).init(&device),
+            ..self
+        }
+    }
+
+    /// Network for two to four players from a two-player one: every other
+    /// seat starts from the opponent's role embeddings, and the mover's
+    /// value logit faces zero logits, so that with two players the softmax
+    /// gives back the sigmoid of the two-player network.
+    fn from_two_player(two_player: Self) -> Self {
+        let embedding = two_player.token_type_embedding.weight.val();
+        let device = embedding.device();
+        let roles = Tensor::<1, Int>::from_data(
+            TensorData::new(LEGACY_ROLES.map(i64::from).to_vec(), [TOKEN_TYPE_COUNT]),
+            &device,
+        );
+        let mut token_type_embedding = two_player.token_type_embedding;
+        token_type_embedding.weight = Param::from_tensor(embedding.select(0, roles));
+
+        let mut value_output = two_player.value_output;
+        let other_seats = MAX_PLAYER_COUNT - 1;
+        let weight = value_output.weight.val();
+        let [width, _] = weight.dims();
+        value_output.weight = Param::from_tensor(Tensor::cat(
+            vec![weight, Tensor::zeros([width, other_seats], &device)],
+            1,
+        ));
+        value_output.bias = value_output.bias.map(|bias| {
+            Param::from_tensor(Tensor::cat(
+                vec![bias.val(), Tensor::zeros([other_seats], &device)],
+                0,
+            ))
+        });
+        Self {
+            token_type_embedding,
+            value_output,
+            ..two_player
+        }
+    }
+}
+
+/// 1 for every seat in play, `[batch, MAX_PLAYER_COUNT]`, from the player
+/// count flags of the global token: the first two seats always play, the
+/// third with three or four players, the fourth with four.
+fn seats_in_play(tokens: Tensor<3>) -> Tensor<2> {
+    let [batch_size, _, _] = tokens.dims();
+    let flags = tokens
+        .slice(s![
+            ..,
+            GLOBAL_TOKEN..=GLOBAL_TOKEN,
+            PLAYER_COUNT_FEATURE..PLAYER_COUNT_FEATURE + PLAYER_COUNT_FLAGS
+        ])
+        .reshape([batch_size, PLAYER_COUNT_FLAGS]);
+    let first_two = flags.ones_like().slice(s![.., 0..2]);
+    let third = flags.clone().slice(s![.., 1..3]).sum_dim(1);
+    let fourth = flags.slice(s![.., 2..3]);
+    Tensor::cat(vec![first_two, third, fourth], 1)
 }
 
 #[cfg(test)]
@@ -181,14 +268,52 @@ mod tests {
         let prediction = predict(&[opening_sample(1), opening_sample(2)]);
 
         assert_eq!(prediction.policy_logits.dims(), [2, MOVE_SLOTS]);
-        assert_eq!(prediction.value.dims(), [2, 1]);
+        assert_eq!(prediction.value.dims(), [2, MAX_PLAYER_COUNT]);
     }
 
     #[test]
-    fn value_is_a_probability() {
-        let values = floats(predict(&[opening_sample(3)]).value);
+    fn value_shares_one_win_among_the_seats_in_play() {
+        for players in 2..=4 {
+            let values = floats(predict(&[sample_of(players)]).value);
 
-        assert!(values.iter().all(|value| (0.0..=1.0).contains(value)));
+            let (in_play, out_of_play) = values.split_at(usize::from(players));
+            assert!((in_play.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+            assert!(in_play.iter().all(|&share| share > 0.0));
+            assert!(out_of_play.iter().all(|&share| share == 0.0));
+        }
+    }
+
+    #[test]
+    fn two_player_weights_load_as_a_two_to_four_player_network() {
+        let device = device();
+        let two_player = AzulNet::new(SMALL, &device).two_player_shape();
+        let path = weights_file("two-player");
+        two_player.clone().save_file(&path).expect("saving succeeds");
+
+        let loaded = AzulNet::new(SMALL, &device).load_weights(&path);
+        std::fs::remove_file(&path).ok();
+
+        let loaded = loaded.expect("two-player weights load");
+        let embedding = |network: &AzulNet, role: usize| {
+            floats(
+                network
+                    .token_type_embedding
+                    .weight
+                    .val()
+                    .slice(s![role..=role, ..]),
+            )
+        };
+        let opponent_score = 15;
+        let last_seat_score = TOKEN_TYPE_COUNT - 2;
+        assert_eq!(
+            embedding(&loaded, last_seat_score),
+            embedding(&two_player, opponent_score)
+        );
+        let value_weights = floats(loaded.value_output.weight.val());
+        let mover_weights = floats(two_player.value_output.weight.val());
+        for (row, mover_weight) in value_weights.chunks(MAX_PLAYER_COUNT).zip(mover_weights) {
+            assert_eq!(row, [mover_weight, 0.0, 0.0, 0.0]);
+        }
     }
 
     #[test]
@@ -197,6 +322,14 @@ mod tests {
 
         assert_eq!(margins.len(), 2);
         assert!(margins.iter().all(|margin| (-1.0..=1.0).contains(margin)));
+    }
+
+    fn sample_of(players: u8) -> azul_encoding::Sample {
+        let game = azul_engine::Game::with_players(players, 3).expect("two to four players");
+        azul_encoding::Sample {
+            position: azul_encoding::encode(&game),
+            ..opening_sample(3)
+        }
     }
 
     fn weights_file(name: &str) -> std::path::PathBuf {
@@ -243,25 +376,22 @@ mod tests {
     }
 
     #[test]
-    fn weights_without_margin_head_load_with_a_fresh_one() {
+    fn two_player_weights_without_margin_head_load_with_a_fresh_one() {
         let device = device();
-        let saved = AzulNet::new(SMALL, &device);
         let path = weights_file("old");
         AzulNet {
             margin_output: None,
-            ..saved.clone()
+            ..AzulNet::new(SMALL, &device).two_player_shape()
         }
         .save_file(&path)
         .expect("saving succeeds");
 
         let loaded = AzulNet::new(SMALL, &device)
             .load_weights(&path)
-            .map(|network| (values(&network, &device), network.margin_output.is_some()));
+            .map(|network| network.margin_output.is_some());
         std::fs::remove_file(&path).ok();
 
-        let (loaded_values, has_margin_head) = loaded.expect("old weights load");
-        assert_eq!(loaded_values, values(&saved, &device));
-        assert!(has_margin_head);
+        assert!(loaded.expect("old weights load"));
     }
 
     #[test]

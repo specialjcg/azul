@@ -1,7 +1,7 @@
-use azul_engine::{Color, Destination, FACTORY_COUNT, FactoryId, Game, Move, Row, Source};
+use azul_engine::{Color, Destination, FactoryId, Game, MAX_FACTORY_COUNT, Move, Row, Source};
 
-/// Factories plus the center.
-pub const SOURCE_COUNT: usize = FACTORY_COUNT + 1;
+/// Factories of a four-player game plus the center.
+pub const SOURCE_COUNT: usize = MAX_FACTORY_COUNT + 1;
 /// Five pattern lines plus the floor.
 pub const DESTINATION_COUNT: usize = 6;
 /// Move slots owned by one source: every color to every destination.
@@ -9,7 +9,7 @@ pub const MOVES_PER_SOURCE: usize = Color::COUNT * DESTINATION_COUNT;
 /// Every move slot, legal or not.
 pub const MOVE_SLOTS: usize = SOURCE_COUNT * MOVES_PER_SOURCE;
 
-const CENTER_INDEX: usize = FACTORY_COUNT;
+const CENTER_INDEX: usize = MAX_FACTORY_COUNT;
 const FLOOR_INDEX: usize = DESTINATION_COUNT - 1;
 
 /// Slot of `chosen`: `(source × colors + color) × destinations + destination`.
@@ -106,6 +106,16 @@ mod tests {
         let mut marked_sorted = marked;
         marked_sorted.sort();
         assert_eq!(marked_sorted, legal);
+    }
+
+    #[test]
+    fn four_player_masks_reach_the_last_factory() {
+        let game = Game::with_players(4, 3).expect("four players");
+
+        let mask = legal_mask(&game);
+
+        let last_factory = (MAX_FACTORY_COUNT - 1) * MOVES_PER_SOURCE;
+        assert!(mask[last_factory..last_factory + MOVES_PER_SOURCE].contains(&true));
     }
 
     #[test]
