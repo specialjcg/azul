@@ -1,5 +1,5 @@
 //! `azul-selfplay <games> <iterations> <output-dir> [first-seed [model-file [half]]]
-//! [--fast <iterations> --full-fraction <share>]`
+//! [--fast <iterations> --full-fraction <share>] [--players <counts>]`
 //!
 //! Plays games and writes shards of samples to `<output-dir>`. Game `n` uses
 //! seed `first-seed + n`, so runs with distinct seed ranges can be merged.
@@ -8,6 +8,9 @@
 //! probability `--full-fraction` (0.25 by default), otherwise a fast search
 //! that only picks the move; only full searches become samples. Without it,
 //! every move gets the full search.
+//!
+//! `--players` takes comma-separated player counts, cycled through by seed
+//! (`2,3,4` plays a third of each); two-player games only by default.
 //!
 //! Without a model, every core searches with playouts. With one, the network
 //! guides the search: many games run at once and their leaves are evaluated
@@ -25,7 +28,9 @@ use azul_encoding::Sample;
 use azul_encoding::write_samples;
 use azul_mcts::{RootNoise, SearchConfig};
 use azul_nn::{ModelConfig, NetworkEvaluator, default_device};
-use azul_selfplay::{ConcurrentConfig, PlayoutCap, SelfPlayConfig, play_concurrently, play_game};
+use azul_selfplay::{
+    ConcurrentConfig, PlayerCounts, PlayoutCap, SelfPlayConfig, play_concurrently, play_game,
+};
 
 const GAMES_PER_SHARD: u64 = 50;
 const SAMPLED_MOVES: u32 = 8;
@@ -85,6 +90,7 @@ fn run_network(arguments: &Arguments, model: &Path) -> Result<()> {
         playout_cap: arguments.config.playout_cap,
         sampled_moves: arguments.config.sampled_moves,
         concurrency: NETWORK_CONCURRENCY,
+        players: arguments.config.players,
     };
     let seeds = arguments.first_seed..arguments.first_seed + arguments.games;
     let mut pending = PendingShard::default();
@@ -138,7 +144,8 @@ impl PendingShard {
 }
 
 const USAGE: &str = "usage: azul-selfplay <games> <iterations> <output-dir> \
-    [first-seed [model-file [half]]] [--fast <iterations> --full-fraction <share>]";
+    [first-seed [model-file [half]]] [--fast <iterations> --full-fraction <share>] \
+    [--players <counts>]";
 
 fn parse_arguments() -> Result<Arguments> {
     let all: Vec<String> = std::env::args().skip(1).collect();
@@ -156,6 +163,7 @@ fn parse_arguments() -> Result<Arguments> {
         }
         _ => bail!(USAGE),
     };
+    let (playout_cap, players) = parse_options(options)?;
     Ok(Arguments {
         games: games.parse().context("games must be a positive integer")?,
         config: SelfPlayConfig {
@@ -163,7 +171,8 @@ fn parse_arguments() -> Result<Arguments> {
                 .parse()
                 .context("iterations must be a positive integer")?,
             sampled_moves: SAMPLED_MOVES,
-            playout_cap: parse_playout_cap(options)?,
+            playout_cap,
+            players,
         },
         output: PathBuf::from(output),
         first_seed: first_seed
@@ -174,9 +183,11 @@ fn parse_arguments() -> Result<Arguments> {
     })
 }
 
-/// `--fast <iterations>` and `--full-fraction <share>`, in any order.
-fn parse_playout_cap(mut options: &[String]) -> Result<Option<PlayoutCap>> {
+/// `--fast <iterations>`, `--full-fraction <share>` and `--players
+/// <counts>`, in any order.
+fn parse_options(mut options: &[String]) -> Result<(Option<PlayoutCap>, PlayerCounts)> {
     let (mut fast_iterations, mut full_fraction) = (None, None);
+    let mut players = PlayerCounts::TWO;
     while let [option, value, rest @ ..] = options {
         options = rest;
         match option.as_str() {
@@ -190,20 +201,30 @@ fn parse_playout_cap(mut options: &[String]) -> Result<Option<PlayoutCap>> {
                 }
                 full_fraction = Some(share);
             }
+            "--players" => {
+                let counts: Vec<u8> = value
+                    .split(',')
+                    .map(str::parse)
+                    .collect::<Result<_, _>>()
+                    .context("--players takes comma-separated player counts")?;
+                players = PlayerCounts::new(&counts)
+                    .context("--players takes one to eight counts from 2 to 4")?;
+            }
             _ => bail!(USAGE),
         }
     }
     if !options.is_empty() {
         bail!(USAGE);
     }
-    match (fast_iterations, full_fraction) {
-        (Some(fast_iterations), share) => Ok(Some(PlayoutCap {
+    let playout_cap = match (fast_iterations, full_fraction) {
+        (Some(fast_iterations), share) => Some(PlayoutCap {
             fast_iterations,
             full_fraction: share.unwrap_or(DEFAULT_FULL_FRACTION),
-        })),
+        }),
         (None, Some(_)) => bail!("--full-fraction needs --fast"),
-        (None, None) => Ok(None),
-    }
+        (None, None) => None,
+    };
+    Ok((playout_cap, players))
 }
 
 fn run_worker(arguments: &Arguments, next_shard: &AtomicU64, shard_count: u64) -> Result<()> {

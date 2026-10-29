@@ -4,7 +4,8 @@ use azul_encoding::{
     MOVE_SLOTS, Sample, encode, final_margin, move_from_slot, seats, slot_from_two_player, slot_of,
 };
 use azul_engine::{
-    Color, Deal, DealError, Game, IllegalMove, MAX_PLAYER_COUNT, Move, Outcome, PlayerId, TileCounts,
+    Color, Deal, DealError, Game, IllegalMove, MAX_PLAYER_COUNT, Move, Outcome, PlayerId,
+    TileCounts,
 };
 use thiserror::Error;
 
@@ -106,9 +107,9 @@ pub fn replay(record: &FaienceGame) -> Result<Replay, ReplayError> {
         let played = slot_from_two_player(recorded.action)
             .and_then(move_from_slot)
             .ok_or(ReplayError::UnknownAction {
-            ply,
-            action: recorded.action,
-        })?;
+                ply,
+                action: recorded.action,
+            })?;
         if seat_of(game.current_player()) != recorded.player {
             return Err(ReplayError::OutOfTurn {
                 ply,

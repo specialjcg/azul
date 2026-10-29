@@ -111,7 +111,11 @@ pub fn write_samples(mut writer: impl Write, samples: &[Sample]) -> io::Result<(
         record.clear();
         let floats = sample.position.tokens.as_flattened().iter();
         let margin = [sample.margin.unwrap_or(f32::NAN)];
-        for value in floats.chain(&sample.policy).chain(&sample.value).chain(&margin) {
+        for value in floats
+            .chain(&sample.policy)
+            .chain(&sample.value)
+            .chain(&margin)
+        {
             record.extend_from_slice(&value.to_le_bytes());
         }
         writer.write_all(&record)?;

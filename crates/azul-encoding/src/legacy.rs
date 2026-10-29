@@ -150,7 +150,10 @@ mod tests {
 
         assert_eq!(LEGACY_ROLES[..9], [0, 1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(usize::from(LEGACY_ROLES[last_seat_score]), opponent_score);
-        assert_eq!(usize::from(LEGACY_ROLES[TOKEN_TYPE_COUNT - 1]), LEGACY_TOKEN_TYPE_COUNT - 1);
+        assert_eq!(
+            usize::from(LEGACY_ROLES[TOKEN_TYPE_COUNT - 1]),
+            LEGACY_TOKEN_TYPE_COUNT - 1
+        );
     }
 
     #[test]

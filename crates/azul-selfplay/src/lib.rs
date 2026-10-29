@@ -24,6 +24,49 @@ pub struct SelfPlayConfig {
     pub sampled_moves: u32,
     /// Fast searches between the full ones, if any.
     pub playout_cap: Option<PlayoutCap>,
+    /// Number of players of each game.
+    pub players: PlayerCounts,
+}
+
+/// Player counts of self-play games, cycled through by seed: game `seed`
+/// has the count at `seed` modulo the number of counts. Repeating a count
+/// weights it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerCounts {
+    counts: [u8; Self::LONGEST],
+    len: usize,
+}
+
+impl PlayerCounts {
+    /// Most counts in a cycle.
+    pub const LONGEST: usize = 8;
+    /// Two-player games only.
+    pub const TWO: Self = Self {
+        counts: [2; Self::LONGEST],
+        len: 1,
+    };
+
+    /// Cycle of `counts`, `None` when empty, longer than [`Self::LONGEST`],
+    /// or holding a count outside `2..=4`.
+    #[must_use]
+    pub fn new(counts: &[u8]) -> Option<Self> {
+        let valid = (1..=Self::LONGEST).contains(&counts.len())
+            && counts.iter().all(|count| (2..=4).contains(count));
+        valid.then(|| {
+            let mut cycle = Self {
+                len: counts.len(),
+                ..Self::TWO
+            };
+            cycle.counts[..counts.len()].copy_from_slice(counts);
+            cycle
+        })
+    }
+
+    /// Players of game `seed`.
+    #[must_use]
+    pub const fn of_game(self, seed: u64) -> u8 {
+        self.counts[(seed % self.len as u64) as usize]
+    }
 }
 
 /// Playout cap randomization: each move gets a full search with
@@ -51,7 +94,13 @@ pub fn play_game(config: SelfPlayConfig, seed: u64) -> Vec<Sample> {
         iterations: config.iterations,
         ..SearchConfig::default()
     };
-    let mut game = SelfPlayGame::new(search, config.playout_cap, config.sampled_moves, seed);
+    let mut game = SelfPlayGame::new(
+        search,
+        config.playout_cap,
+        config.sampled_moves,
+        config.players.of_game(seed),
+        seed,
+    );
     while let Some(request) = game.request() {
         let evaluation = evaluator.evaluate(request.game, &request.moves);
         game.resolve(&evaluation);
@@ -70,6 +119,8 @@ pub struct ConcurrentConfig {
     pub sampled_moves: u32,
     /// Games in progress at once, hence the largest batch of leaves.
     pub concurrency: usize,
+    /// Number of players of each game.
+    pub players: PlayerCounts,
 }
 
 /// Plays the games of `seeds`, `config.concurrency` at a time. The pending
@@ -88,6 +139,7 @@ pub fn play_concurrently(
                 config.search,
                 config.playout_cap,
                 config.sampled_moves,
+                config.players.of_game(seed),
                 seed,
             ),
         )
@@ -142,21 +194,26 @@ pub struct SelfPlayGame {
 }
 
 impl SelfPlayGame {
-    /// Game of `seed`, searched with `search`, or now and then with the
-    /// fast search of `playout_cap`; the first `sampled_moves` moves are
-    /// drawn in proportion to visits.
+    /// Game of `players` and `seed`, searched with `search`, or now and
+    /// then with the fast search of `playout_cap`; the first
+    /// `sampled_moves` moves are drawn in proportion to visits.
+    ///
+    /// # Panics
+    ///
+    /// If `players` is not from 2 to 4.
     #[must_use]
     pub fn new(
         search: SearchConfig,
         playout_cap: Option<PlayoutCap>,
         sampled_moves: u32,
+        players: u8,
         seed: u64,
     ) -> Self {
         let mut self_play = Self {
             search,
             playout_cap,
             sampled_moves,
-            game: Game::new(seed),
+            game: Game::with_players(players, seed).expect("two to four players"),
             chooser: ChaCha8Rng::seed_from_u64(seed),
             capper: ChaCha8Rng::seed_from_u64(seed ^ CAP_SEED_SALT),
             session: None,
@@ -342,6 +399,7 @@ mod tests {
         iterations: 30,
         sampled_moves: 4,
         playout_cap: None,
+        players: PlayerCounts::TWO,
     };
 
     #[test]
@@ -382,8 +440,44 @@ mod tests {
     }
 
     #[test]
+    fn player_counts_cycle_by_seed() {
+        let counts = PlayerCounts::new(&[2, 3, 4]).expect("valid counts");
+
+        let players: Vec<u8> = (0..4).map(|seed| counts.of_game(seed)).collect();
+
+        assert_eq!(players, [2, 3, 4, 2]);
+    }
+
+    #[test]
+    fn player_counts_outside_two_to_four_are_refused() {
+        assert_eq!(PlayerCounts::new(&[]), None);
+        assert_eq!(PlayerCounts::new(&[2, 5]), None);
+        assert_eq!(PlayerCounts::new(&[2; PlayerCounts::LONGEST + 1]), None);
+    }
+
+    #[test]
+    fn four_player_games_value_every_seat() {
+        let config = SelfPlayConfig {
+            players: PlayerCounts::new(&[4]).expect("valid counts"),
+            ..CONFIG
+        };
+
+        let samples = play_game(config, 6);
+
+        assert!(!samples.is_empty());
+        for sample in &samples {
+            assert_eq!(sample.position.player_count(), 4);
+            assert!((sample.value.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        }
+    }
+
+    #[test]
     fn value_targets_of_two_players_add_up_to_one() {
-        assert_eq!(value_targets(&[1.0, 0.0], 0.6), [0.8, 0.2, 0.0, 0.0]);
+        let targets = value_targets(&[1.0, 0.0], 0.6);
+
+        for (target, expected) in targets.iter().zip([0.8, 0.2, 0.0, 0.0]) {
+            assert!((target - expected).abs() < 1e-6, "{targets:?}");
+        }
     }
 
     #[test]
@@ -408,8 +502,14 @@ mod tests {
     fn both_sides_are_recorded_with_opposite_results() {
         let samples = play_game(CONFIG, 3);
 
-        let winning = samples.iter().filter(|sample| sample.value[0] > 0.5).count();
-        let losing = samples.iter().filter(|sample| sample.value[0] < 0.5).count();
+        let winning = samples
+            .iter()
+            .filter(|sample| sample.value[0] > 0.5)
+            .count();
+        let losing = samples
+            .iter()
+            .filter(|sample| sample.value[0] < 0.5)
+            .count();
         assert!(winning > 0 && losing > 0);
     }
 
@@ -435,6 +535,7 @@ mod tests {
         playout_cap: None,
         sampled_moves: 4,
         concurrency: 3,
+        players: PlayerCounts::TWO,
     };
 
     /// Deterministic leaf judge: heuristic value, uniform priors.
@@ -452,6 +553,7 @@ mod tests {
             CONCURRENT.search,
             playout_cap,
             CONCURRENT.sampled_moves,
+            2,
             seed,
         );
         let mut requests = 0;

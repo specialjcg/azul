@@ -1,5 +1,7 @@
 use azul_engine::board::PlayerBoard;
-use azul_engine::{Color, FactoryId, Game, MAX_FACTORY_COUNT, MAX_PLAYER_COUNT, PlayerId, Row, Source, TileCounts};
+use azul_engine::{
+    Color, FactoryId, Game, MAX_FACTORY_COUNT, MAX_PLAYER_COUNT, PlayerId, Row, Source, TileCounts,
+};
 
 /// Tokens per position: 9 factories, center, 7 per seat, one global.
 pub const TOKEN_COUNT: usize = MAX_FACTORY_COUNT + 1 + MAX_PLAYER_COUNT * BOARD_TOKENS + 1;
@@ -72,7 +74,11 @@ pub fn seats(game: &Game) -> impl Iterator<Item = PlayerId> + use<> {
 #[must_use]
 pub fn encode(game: &Game) -> Position {
     let mut tokens = [[0.0; FEATURE_COUNT]; TOKEN_COUNT];
-    for (token, factory_id) in tokens.iter_mut().zip(FactoryId::ALL).take(game.factory_count()) {
+    for (token, factory_id) in tokens
+        .iter_mut()
+        .zip(FactoryId::ALL)
+        .take(game.factory_count())
+    {
         *token = tile_token(game.tiles(Source::Factory(factory_id)), FACTORY_SCALE);
     }
     tokens[CENTER_TOKEN] = tile_token(game.tiles(Source::Center), CENTER_SCALE);
@@ -225,7 +231,11 @@ mod tests {
         let next_last_line = position.tokens[NEXT_FIRST_LINE_TOKEN + 4];
         assert_eq!(last_seat_line[color.index()], 1.0);
         assert!(my_last_line[..Color::COUNT].iter().all(|&flag| flag == 0.0));
-        assert!(next_last_line[..Color::COUNT].iter().all(|&flag| flag == 0.0));
+        assert!(
+            next_last_line[..Color::COUNT]
+                .iter()
+                .all(|&flag| flag == 0.0)
+        );
     }
 
     #[test]

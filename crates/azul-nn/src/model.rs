@@ -9,10 +9,10 @@ use burn::nn::transformer::{
 use burn::nn::{Embedding, EmbeddingConfig, Linear, LinearConfig, Relu};
 use std::path::Path;
 
+use burn::module::Param;
 use burn::prelude::*;
 use burn::store::{ModuleRecord, RecordError};
 use burn::tensor::Bytes;
-use burn::module::Param;
 use burn::tensor::activation::softmax;
 
 /// Feed-forward width of each transformer layer, relative to the token width.
@@ -118,7 +118,10 @@ impl AzulNet {
 
         let pooled = encoded.mean_dim(1).reshape([batch_size, width]);
         let hidden = self.activation.forward(self.value_hidden.forward(pooled));
-        let absent = seats.clone().sub_scalar(1.0).mul_scalar(ABSENT_SEAT_PENALTY);
+        let absent = seats
+            .clone()
+            .sub_scalar(1.0)
+            .mul_scalar(ABSENT_SEAT_PENALTY);
         let value = softmax(self.value_output.forward(hidden.clone()) + absent, 1);
         let margin = self
             .margin_output
@@ -288,7 +291,10 @@ mod tests {
         let device = device();
         let two_player = AzulNet::new(SMALL, &device).two_player_shape();
         let path = weights_file("two-player");
-        two_player.clone().save_file(&path).expect("saving succeeds");
+        two_player
+            .clone()
+            .save_file(&path)
+            .expect("saving succeeds");
 
         let loaded = AzulNet::new(SMALL, &device).load_weights(&path);
         std::fs::remove_file(&path).ok();
