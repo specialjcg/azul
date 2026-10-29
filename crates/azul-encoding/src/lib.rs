@@ -18,7 +18,7 @@ pub use moves::{
     slot_of,
 };
 pub use position::{
-    FEATURE_COUNT, GLOBAL_TOKEN, PLAYER_COUNT_FEATURE, Position, TOKEN_COUNT, TOKEN_TYPE_COUNT,
-    TOKEN_TYPES, encode, seats,
+    EXTRA_SEAT_FEATURE, FEATURE_COUNT, GLOBAL_TOKEN, Position, TOKEN_COUNT, TOKEN_TYPE_COUNT,
+    TOKEN_TYPES, encode, seats, tokens_in_play,
 };
 pub use shard::{Sample, ShardError, read_samples, write_samples};

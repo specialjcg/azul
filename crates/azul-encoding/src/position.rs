@@ -28,9 +28,10 @@ pub const GLOBAL_TOKEN: usize = TOKEN_COUNT - 1;
 const FACTORY_ROLE: u8 = 0;
 const CENTER_ROLE: u8 = 1;
 const FIRST_BOARD_ROLE: u8 = 2;
-/// Feature of the global token flagging a game of two players; the flags
-/// of three and four players follow.
-pub const PLAYER_COUNT_FEATURE: usize = 1;
+/// First feature of the global token flagging the seats beyond the second:
+/// the flag of seat `2 + k` is at `EXTRA_SEAT_FEATURE + k`. A two-player
+/// position flags none, as the two-player encoding did.
+pub const EXTRA_SEAT_FEATURE: usize = 1;
 const FEWEST_PLAYERS: usize = 2;
 
 // Feature columns of a pattern line token, after the five color flags.
@@ -51,12 +52,25 @@ impl Position {
     /// Number of players of the encoded game, read from the global token.
     #[must_use]
     pub fn player_count(&self) -> usize {
-        let flags = &self.tokens[GLOBAL_TOKEN][PLAYER_COUNT_FEATURE..];
-        let flagged = flags[..=MAX_PLAYER_COUNT - FEWEST_PLAYERS]
-            .iter()
-            .position(|&flag| flag > 0.0);
-        flagged.map_or(FEWEST_PLAYERS, |offset| offset + FEWEST_PLAYERS)
+        let flags = &self.tokens[GLOBAL_TOKEN][EXTRA_SEAT_FEATURE..];
+        FEWEST_PLAYERS
+            + flags[..MAX_PLAYER_COUNT - FEWEST_PLAYERS]
+                .iter()
+                .filter(|&&flag| flag > 0.0)
+                .count()
     }
+}
+
+/// For every token, whether it encodes something in a game of
+/// `player_count` players: the factories in play, the center, the boards
+/// of the seats in play and the global token.
+#[must_use]
+pub fn tokens_in_play(player_count: usize) -> [bool; TOKEN_COUNT] {
+    let mut in_play = [false; TOKEN_COUNT];
+    in_play[..2 * player_count + 1].fill(true);
+    in_play[CENTER_TOKEN..FIRST_BOARD_TOKEN + player_count * BOARD_TOKENS].fill(true);
+    in_play[GLOBAL_TOKEN] = true;
+    in_play
 }
 
 /// Players of `game` in seat order: the player to move, then the others in
@@ -89,7 +103,9 @@ pub fn encode(game: &Game) -> Position {
         tokens[start..start + BOARD_TOKENS].copy_from_slice(&board_tokens(game.board(player)));
     }
     tokens[GLOBAL_TOKEN][0] = f32::from(game.round()) / ROUND_SCALE;
-    tokens[GLOBAL_TOKEN][PLAYER_COUNT_FEATURE + game.player_count() - FEWEST_PLAYERS] = 1.0;
+    for seat in FEWEST_PLAYERS..game.player_count() {
+        tokens[GLOBAL_TOKEN][EXTRA_SEAT_FEATURE + seat - FEWEST_PLAYERS] = 1.0;
+    }
     Position { tokens }
 }
 
@@ -265,6 +281,23 @@ mod tests {
 
             assert!(position.tokens[GLOBAL_TOKEN][0] > 0.0);
             assert_eq!(position.player_count(), usize::from(players));
+        }
+    }
+
+    #[test]
+    fn tokens_in_play_match_the_tokens_encoded() {
+        for players in 2..=4 {
+            let game = game_of(players, 4);
+            let position = encode(&game);
+            let in_play = tokens_in_play(usize::from(players));
+
+            assert_eq!(
+                in_play.iter().filter(|&&token| token).count(),
+                game.factory_count() + 1 + usize::from(players) * BOARD_TOKENS + 1
+            );
+            for (token, in_play) in position.tokens.iter().zip(in_play) {
+                assert!(in_play || token.iter().all(|&feature| feature == 0.0));
+            }
         }
     }
 

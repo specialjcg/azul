@@ -4,9 +4,7 @@
 
 use azul_engine::MAX_PLAYER_COUNT;
 
-use crate::position::{
-    BOARD_TOKENS, CENTER_TOKEN, FIRST_BOARD_TOKEN, GLOBAL_TOKEN, PLAYER_COUNT_FEATURE,
-};
+use crate::position::{BOARD_TOKENS, CENTER_TOKEN, FIRST_BOARD_TOKEN, GLOBAL_TOKEN};
 use crate::{FEATURE_COUNT, MOVE_SLOTS, MOVES_PER_SOURCE, Position, TOKEN_COUNT, TOKEN_TYPE_COUNT};
 
 /// Token roles of the two-player encoding.
@@ -56,7 +54,6 @@ pub(crate) fn position(legacy: &[[f32; FEATURE_COUNT]]) -> Position {
     tokens[FIRST_BOARD_TOKEN..FIRST_BOARD_TOKEN + boards]
         .copy_from_slice(&legacy[LEGACY_FIRST_BOARD_TOKEN..LEGACY_FIRST_BOARD_TOKEN + boards]);
     tokens[GLOBAL_TOKEN][0] = legacy[LEGACY_GLOBAL_TOKEN][0];
-    tokens[GLOBAL_TOKEN][PLAYER_COUNT_FEATURE] = 1.0;
     Position { tokens }
 }
 

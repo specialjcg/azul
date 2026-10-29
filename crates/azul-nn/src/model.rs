@@ -1,6 +1,6 @@
 use azul_encoding::{
-    FEATURE_COUNT, GLOBAL_TOKEN, LEGACY_ROLES, LEGACY_TOKEN_TYPE_COUNT, MOVE_SLOTS,
-    MOVES_PER_SOURCE, PLAYER_COUNT_FEATURE, SOURCE_COUNT, TOKEN_TYPE_COUNT,
+    EXTRA_SEAT_FEATURE, FEATURE_COUNT, GLOBAL_TOKEN, LEGACY_ROLES, LEGACY_TOKEN_TYPE_COUNT,
+    MOVE_SLOTS, MOVES_PER_SOURCE, SOURCE_COUNT, TOKEN_COUNT, TOKEN_TYPE_COUNT, tokens_in_play,
 };
 use azul_engine::MAX_PLAYER_COUNT;
 use burn::nn::transformer::{
@@ -17,10 +17,13 @@ use burn::tensor::activation::softmax;
 
 /// Feed-forward width of each transformer layer, relative to the token width.
 const FEED_FORWARD_RATIO: usize = 4;
-/// Logit penalty that rules a seat out of play: its share of the win is 0.
-const ABSENT_SEAT_PENALTY: f32 = 1e4;
-/// Player count flags of the global token: two, three, four players.
-const PLAYER_COUNT_FLAGS: usize = MAX_PLAYER_COUNT - 1;
+/// Logit penalty that rules out a seat or a move source not in play: its
+/// share of the win, or of the moves, is 0.
+const ABSENT_PENALTY: f32 = 1e4;
+/// Seats every game has.
+const FEWEST_PLAYERS: usize = 2;
+/// Seat flags of the global token, one per seat beyond the second.
+const EXTRA_SEATS: usize = MAX_PLAYER_COUNT - FEWEST_PLAYERS;
 
 /// Network size.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -102,27 +105,47 @@ impl AzulNet {
 
     /// Predicts from `tokens` `[batch, TOKEN_COUNT, FEATURE_COUNT]` and the
     /// matching token roles `[batch, TOKEN_COUNT]`.
+    ///
+    /// Tokens out of play (factories and seats a game of fewer players
+    /// lacks) are left out of attention and pooling, and their moves out of
+    /// the policy, so a two-player game sees the 21 tokens and 180 move
+    /// slots of the two-player network.
     pub fn forward(&self, tokens: Tensor<3>, token_types: Tensor<2, Int>) -> Prediction {
-        let seats = seats_in_play(tokens.clone());
+        let [batch_size, _, _] = tokens.dims();
+        let device = tokens.device();
+        let extra_seats = extra_seats(tokens.clone());
+        let seats = Tensor::cat(
+            vec![
+                Tensor::<2>::ones([batch_size, FEWEST_PLAYERS], &device).cast(extra_seats.dtype()),
+                extra_seats.clone(),
+            ],
+            1,
+        );
+        let in_play = token_presence(extra_seats);
         let embedded = self.feature_projection.forward(tokens)
             + self.token_type_embedding.forward(token_types);
-        let encoded = self.trunk.forward(TransformerEncoderInput::new(embedded));
-        let [batch_size, _, width] = encoded.dims();
+        let input =
+            TransformerEncoderInput::new(embedded).mask_pad(in_play.clone().lower_elem(0.5));
+        let encoded = self.trunk.forward(input);
+        let [_, _, width] = encoded.dims();
 
         // Sources come first (factories, then center), in move-slot order.
         let sources = encoded.clone().slice(s![.., 0..SOURCE_COUNT, ..]);
-        let policy_logits = self
-            .policy_head
-            .forward(sources)
-            .reshape([batch_size, MOVE_SLOTS]);
+        let absent_sources =
+            penalty(in_play.clone().slice(s![.., 0..SOURCE_COUNT])).unsqueeze_dim::<3>(2);
+        let policy_logits =
+            (self.policy_head.forward(sources) + absent_sources).reshape([batch_size, MOVE_SLOTS]);
 
-        let pooled = encoded.mean_dim(1).reshape([batch_size, width]);
+        let weights = in_play.unsqueeze_dim::<3>(2);
+        let pooled = (encoded * weights.clone())
+            .sum_dim(1)
+            .div(weights.sum_dim(1))
+            .reshape([batch_size, width]);
         let hidden = self.activation.forward(self.value_hidden.forward(pooled));
-        let absent = seats
-            .clone()
-            .sub_scalar(1.0)
-            .mul_scalar(ABSENT_SEAT_PENALTY);
-        let value = softmax(self.value_output.forward(hidden.clone()) + absent, 1);
+        let value = softmax(
+            self.value_output.forward(hidden.clone()) + penalty(seats.clone()),
+            1,
+        );
         let margin = self
             .margin_output
             .as_ref()
@@ -229,22 +252,47 @@ impl AzulNet {
     }
 }
 
-/// 1 for every seat in play, `[batch, MAX_PLAYER_COUNT]`, from the player
-/// count flags of the global token: the first two seats always play, the
-/// third with three or four players, the fourth with four.
-fn seats_in_play(tokens: Tensor<3>) -> Tensor<2> {
+/// Seat flags of the global token, `[batch, EXTRA_SEATS]`: 1 for every
+/// seat beyond the second in play.
+fn extra_seats(tokens: Tensor<3>) -> Tensor<2> {
     let [batch_size, _, _] = tokens.dims();
-    let flags = tokens
+    tokens
         .slice(s![
             ..,
             GLOBAL_TOKEN..=GLOBAL_TOKEN,
-            PLAYER_COUNT_FEATURE..PLAYER_COUNT_FEATURE + PLAYER_COUNT_FLAGS
+            EXTRA_SEAT_FEATURE..EXTRA_SEAT_FEATURE + EXTRA_SEATS
         ])
-        .reshape([batch_size, PLAYER_COUNT_FLAGS]);
-    let first_two = flags.ones_like().slice(s![.., 0..2]);
-    let third = flags.clone().slice(s![.., 1..3]).sum_dim(1);
-    let fourth = flags.slice(s![.., 2..3]);
-    Tensor::cat(vec![first_two, third, fourth], 1)
+        .reshape([batch_size, EXTRA_SEATS])
+}
+
+/// 1 for every token in play, else 0, `[batch, TOKEN_COUNT]`: the tokens of
+/// a two-player game, plus those every extra seat brings.
+fn token_presence(extra_seats: Tensor<2>) -> Tensor<2> {
+    let [batch_size, _] = extra_seats.dims();
+    let device = extra_seats.device();
+    let dtype = extra_seats.dtype();
+    let presence = |players| tokens_in_play(players).map(|in_play| f32::from(u8::from(in_play)));
+    let mut rows = presence(FEWEST_PLAYERS).to_vec();
+    for players in FEWEST_PLAYERS + 1..=MAX_PLAYER_COUNT {
+        let (with, without) = (presence(players), presence(players - 1));
+        rows.extend(
+            with.iter()
+                .zip(without)
+                .map(|(with, without)| with - without),
+        );
+    }
+    let basis = Tensor::<2>::from_data(
+        TensorData::new(rows, [EXTRA_SEATS + 1, TOKEN_COUNT]),
+        &device,
+    )
+    .cast(dtype);
+    let one = Tensor::<2>::ones([batch_size, 1], &device).cast(dtype);
+    Tensor::cat(vec![one, extra_seats], 1).matmul(basis)
+}
+
+/// Logit penalty of what `in_play` flags as absent, 0 for the rest.
+fn penalty(in_play: Tensor<2>) -> Tensor<2> {
+    in_play.sub_scalar(1.0).mul_scalar(ABSENT_PENALTY)
 }
 
 #[cfg(test)]
@@ -252,6 +300,7 @@ mod tests {
     use super::*;
     use crate::Batch;
     use crate::test_support::{SMALL, device, opening_sample};
+    use azul_encoding::slot_from_two_player;
 
     const FIRST_FACTORY: usize = 0;
     const SECOND_FACTORY: usize = 1;
@@ -320,6 +369,94 @@ mod tests {
         for (row, mover_weight) in value_weights.chunks(MAX_PLAYER_COUNT).zip(mover_weights) {
             assert_eq!(row, [mover_weight, 0.0, 0.0, 0.0]);
         }
+    }
+
+    /// Policy logits and mover's win probability of the two-player network
+    /// these weights were shaped for, on the two-player encoding of
+    /// `position`: 5 factories, center, two boards and the round, under
+    /// their 17 roles.
+    fn two_player_forward(
+        network: &AzulNet,
+        position: &azul_encoding::Position,
+        device: &Device,
+    ) -> (Vec<f32>, f32) {
+        const FACTORIES: usize = 5;
+        let center = SOURCE_COUNT - 1;
+        let boards = SOURCE_COUNT..SOURCE_COUNT + 14;
+        let mut rows = position.tokens[..FACTORIES].to_vec();
+        rows.push(position.tokens[center]);
+        rows.extend_from_slice(&position.tokens[boards]);
+        let mut global = [0.0; FEATURE_COUNT];
+        global[0] = position.tokens[GLOBAL_TOKEN][0];
+        rows.push(global);
+        let roles: Vec<i64> = [0; FACTORIES].into_iter().chain(1..=16).collect();
+        let count = rows.len();
+        let tokens = Tensor::<3>::from_data(
+            TensorData::new(rows.concat(), [1, count, FEATURE_COUNT]),
+            device,
+        );
+        let roles = Tensor::<2, Int>::from_data(TensorData::new(roles, [1, count]), device);
+
+        let embedded = network.feature_projection.forward(tokens)
+            + network.token_type_embedding.forward(roles);
+        let encoded = network
+            .trunk
+            .forward(TransformerEncoderInput::new(embedded));
+        let policy = network
+            .policy_head
+            .forward(encoded.clone().slice(s![.., 0..=FACTORIES, ..]))
+            .reshape([1, (FACTORIES + 1) * MOVES_PER_SOURCE]);
+        let pooled = encoded.mean_dim(1).reshape([1, SMALL.width]);
+        let hidden = network
+            .activation
+            .forward(network.value_hidden.forward(pooled));
+        let value = burn::tensor::activation::sigmoid(network.value_output.forward(hidden));
+        (floats(policy), floats(value)[0])
+    }
+
+    #[test]
+    fn two_player_weights_play_two_players_as_before() {
+        let device = device();
+        let two_player = AzulNet::new(SMALL, &device).two_player_shape();
+        let converted = AzulNet::from_two_player(two_player.clone());
+        let sample = sample_of(2);
+        let (expected_policy, expected_value) =
+            two_player_forward(&two_player, &sample.position, &device);
+
+        let batch = Batch::new(&[sample], &device);
+        let prediction = converted.forward(batch.tokens, batch.token_types);
+
+        let value = floats(prediction.value)[0];
+        assert!(
+            (value - expected_value).abs() < 1e-5,
+            "{value} vs {expected_value}"
+        );
+        let policy = floats(prediction.policy_logits);
+        for (slot, expected) in expected_policy.iter().enumerate() {
+            let current = slot_from_two_player(slot).expect("two-player slot");
+            assert!(
+                (policy[current] - expected).abs() < 1e-4,
+                "slot {slot}: {} vs {expected}",
+                policy[current]
+            );
+        }
+    }
+
+    #[test]
+    fn absent_sources_get_no_move_probability() {
+        let logits = floats(predict(&[sample_of(2)]).policy_logits);
+        let probabilities = floats(burn::tensor::activation::softmax(
+            Tensor::<2>::from_data(TensorData::new(logits, [1, MOVE_SLOTS]), &device()),
+            1,
+        ));
+
+        let first_absent = 5 * MOVES_PER_SOURCE;
+        let center = (SOURCE_COUNT - 1) * MOVES_PER_SOURCE;
+        assert!(
+            probabilities[first_absent..center]
+                .iter()
+                .all(|&p| p == 0.0)
+        );
     }
 
     #[test]
