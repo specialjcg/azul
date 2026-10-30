@@ -2,12 +2,12 @@
 //! agents being `random`, `greedy`, `mcts:<iterations>` or `puct:<iterations>:<model-file>`.
 //!
 //! With `--players` (2 by default, at most 4), the contender faces that many
-//! players less one copies of the opponent; two networks only face each
-//! other in two-player games.
+//! players less one copies of the opponent.
 //!
-//! Two `puct` agents play `<n>` games at once (256 by default), the leaves
-//! of each side evaluated together on the default device (in half
-//! precision with `--half`); other agents play one game per core. With `--sprt`, the match stops as soon as it
+//! As soon as a `puct` agent plays, `<n>` games run at once (256 by
+//! default), the leaves of each network evaluated together on the default
+//! device (in half precision with `--half`); other agents play one game per
+//! core. With `--sprt`, the match stops as soon as it
 //! tells whether the contender is `<elo1>` stronger or no more than `<elo0>`;
 //! `<games>` is then a maximum.
 
@@ -16,10 +16,10 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use azul_arena::{
-    AgentSpec, BatchedConfig, MatchResult, OPPONENT_SEED_OFFSET, PreparedAgent, Side, Sprt,
+    AgentSpec, BatchedConfig, MatchResult, OPPONENT_SEED_OFFSET, Player, PreparedAgent, Side, Sprt,
     Verdict, play_batched_match, play_table_match,
 };
-use azul_mcts::SearchConfig;
+use azul_mcts::{Agent, SearchConfig};
 use azul_nn::NetworkEvaluator;
 
 /// Games in progress at once between two networks, hence their batch size.
@@ -46,29 +46,20 @@ fn main() -> Result<()> {
     let opponent = arguments.opponent.parse::<AgentSpec>()?.prepare()?;
 
     let started = Instant::now();
-    let networks = matches!(
-        (&contender, &opponent),
-        (PreparedAgent::Puct { .. }, PreparedAgent::Puct { .. })
-    );
-    if networks && arguments.players != DEFAULT_PLAYERS {
-        bail!("two puct agents only play two-player games");
-    }
-    let result = if networks {
-        let concurrency = arguments.concurrency.unwrap_or(DEFAULT_CONCURRENCY);
-        play_networks(&arguments, concurrency, contender, opponent)?
+    let uses_network = |agent: &PreparedAgent| matches!(agent, PreparedAgent::Puct { .. });
+    let result = if uses_network(&contender) || uses_network(&opponent) {
+        play_batched(&arguments, &contender, &opponent)
     } else {
         if arguments.concurrency.is_some() || arguments.sprt.is_some() || arguments.half_precision {
-            bail!("--concurrent, --sprt and --half need two puct agents");
+            bail!("--concurrent, --sprt and --half need a puct agent");
         }
-        {
-            play_table_match(
-                |seed| contender.build(seed),
-                |seed| opponent.build(seed + OPPONENT_SEED_OFFSET),
-                arguments.players,
-                arguments.games,
-                thread::available_parallelism().map_or(1, usize::from),
-            )
-        }
+        play_table_match(
+            |seed| contender.build(seed),
+            |seed| opponent.build(seed + OPPONENT_SEED_OFFSET),
+            arguments.players,
+            arguments.games,
+            thread::available_parallelism().map_or(1, usize::from),
+        )
     };
     println!(
         "{} vs {}: {} wins, {} losses, {} draws, score {:.1} % ± {:.1} ({:.1?})",
@@ -98,27 +89,35 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Two networks, many games at once, each side's leaves in one call.
-fn play_networks(
+/// Many games at once, each network's leaves in one call.
+fn play_batched(
     arguments: &Arguments,
-    concurrency: usize,
-    contender: PreparedAgent,
-    opponent: PreparedAgent,
-) -> Result<MatchResult> {
-    let (contender_search, contender_network) = network_search(contender, arguments)?;
-    let (opponent_search, opponent_network) = network_search(opponent, arguments)?;
+    contender: &PreparedAgent,
+    opponent: &PreparedAgent,
+) -> MatchResult {
+    let build_contender = |seed| contender.build(seed);
+    let build_opponent = |seed| opponent.build(seed);
+    let (contender_player, contender_network) = player(contender, &build_contender, arguments);
+    let (opponent_player, opponent_network) = player(opponent, &build_opponent, arguments);
     let config = BatchedConfig {
-        contender: contender_search,
-        opponent: opponent_search,
-        concurrency,
+        contender: contender_player,
+        opponent: opponent_player,
+        players: arguments.players,
+        concurrency: arguments.concurrency.unwrap_or(DEFAULT_CONCURRENCY),
     };
     let mut reported = 0;
-    Ok(play_batched_match(
+    play_batched_match(
         config,
         arguments.games,
-        |side, requests| match side {
-            Side::Contender => contender_network.evaluate_batch(requests),
-            Side::Opponent => opponent_network.evaluate_batch(requests),
+        |side, requests| {
+            let network = match side {
+                Side::Contender => &contender_network,
+                Side::Opponent => &opponent_network,
+            };
+            network
+                .as_ref()
+                .expect("only searching sides send leaves")
+                .evaluate_batch(requests)
         },
         |result| {
             let games = result.games();
@@ -133,27 +132,32 @@ fn play_networks(
                 .sprt
                 .is_some_and(|sprt| sprt.verdict(result) != Verdict::Undecided)
         },
-    ))
+    )
 }
 
-/// Search and network of a `puct` agent.
-fn network_search(
-    agent: PreparedAgent,
+/// How `agent` plays a batched match, with its network if it searches.
+fn player<'a>(
+    agent: &PreparedAgent,
+    build: &'a dyn Fn(u64) -> Box<dyn Agent>,
     arguments: &Arguments,
-) -> Result<(SearchConfig, NetworkEvaluator)> {
+) -> (Player<'a>, Option<NetworkEvaluator>) {
     let PreparedAgent::Puct {
         iterations,
         evaluator,
     } = agent
     else {
-        bail!("expected a puct agent");
+        return (Player::Agent(build), None);
     };
+    let network = evaluator.as_ref().clone();
     let network = if arguments.half_precision {
-        (*evaluator).half_precision()
+        network.half_precision()
     } else {
-        *evaluator
+        network
     };
-    Ok((SearchConfig::puct(iterations), network))
+    (
+        Player::Search(SearchConfig::puct(*iterations)),
+        Some(network),
+    )
 }
 
 fn parse_arguments() -> Result<Arguments> {

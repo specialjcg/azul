@@ -10,7 +10,7 @@ use std::thread;
 use azul_engine::{Game, PlayerId};
 use azul_mcts::Agent;
 
-pub use batched::{BatchedConfig, Side, play_batched_match};
+pub use batched::{BatchedConfig, Player, Side, play_batched_match};
 pub use spec::{AgentSpec, InvalidAgentSpec, PlayoutSpec, PolicyKind, PreparedAgent};
 pub use sprt::{Sprt, Verdict};
 
@@ -160,11 +160,6 @@ pub fn deal_seed(game: u64) -> u64 {
     seating(game, 2).0
 }
 
-/// Seat of the contender in two-player game `game`: first in even games.
-fn contender_seat(game: u64) -> PlayerId {
-    seating(game, 2).1
-}
-
 /// One game from the contender's point of view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GameResult {
@@ -244,8 +239,8 @@ mod tests {
     fn games_of_a_pair_share_their_deal_and_swap_seats() {
         assert_eq!(deal_seed(6), deal_seed(7));
         assert_ne!(deal_seed(7), deal_seed(8));
-        assert_eq!(contender_seat(6), PlayerId::FIRST);
-        assert_eq!(contender_seat(7), PlayerId::SECOND);
+        assert_eq!(seating(6, 2).1, PlayerId::FIRST);
+        assert_eq!(seating(7, 2).1, PlayerId::SECOND);
     }
 
     #[test]

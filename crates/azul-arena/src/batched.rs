@@ -1,22 +1,33 @@
-//! Matches between two searches over many games at once: the pending
-//! leaves of each side are evaluated together, one batch per side.
+//! Matches over many games at once: the pending leaves of each searching
+//! side are evaluated together, one batch per side.
 
 use std::collections::HashMap;
 
 use azul_engine::{Game, PlayerId};
-use azul_mcts::{Evaluation, LeafRequest, SearchConfig, SearchSession};
+use azul_mcts::{Agent, Evaluation, LeafRequest, SearchConfig, SearchSession};
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
 
-use crate::{GameResult, MatchResult, OPPONENT_SEED_OFFSET, contender_seat, deal_seed};
+use crate::{GameResult, MatchResult, OPPONENT_SEED_OFFSET, OPPONENT_SEED_STRIDE, seating};
+
+/// How one side picks its moves.
+#[derive(Clone, Copy)]
+pub enum Player<'a> {
+    /// A search whose leaves go to the match's evaluation callback.
+    Search(SearchConfig),
+    /// An agent that moves on its own, built from a seed.
+    Agent(&'a dyn Fn(u64) -> Box<dyn Agent>),
+}
 
 /// Settings of [`play_batched_match`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BatchedConfig {
-    /// Search of the contender before each of its moves.
-    pub contender: SearchConfig,
-    /// Search of the opponent before each of its moves.
-    pub opponent: SearchConfig,
+#[derive(Clone, Copy)]
+pub struct BatchedConfig<'a> {
+    /// The agent being tested.
+    pub contender: Player<'a>,
+    /// The agent of every other seat.
+    pub opponent: Player<'a>,
+    /// Players of a game, two to four.
+    pub players: u8,
     /// Games in progress at once, hence the largest batch per side.
     pub concurrency: usize,
 }
@@ -41,13 +52,17 @@ impl Side {
     }
 }
 
-/// Plays up to `games` games, `config.concurrency` at a time, seats and
-/// deals as in [`crate::play_match`], whose result it reproduces. The
-/// leaves of each side go to `evaluate` together, which must answer them in
-/// order. After each finished pair of games, `stop` sees the result so far
-/// and may end the match.
+/// Plays up to `games` games, `config.concurrency` at a time, seats, deals
+/// and seeds as in [`crate::play_table_match`], whose result it reproduces.
+/// The leaves of each searching side go to `evaluate` together, which must
+/// answer them in order. After each finished run of games dealt alike,
+/// `stop` sees the result so far and may end the match.
+///
+/// # Panics
+///
+/// Panics unless `config.players` is two to four.
 pub fn play_batched_match(
-    config: BatchedConfig,
+    config: BatchedConfig<'_>,
     games: u64,
     mut evaluate: impl FnMut(Side, &[LeafRequest]) -> Vec<Evaluation>,
     mut stop: impl FnMut(&MatchResult) -> bool,
@@ -58,7 +73,7 @@ pub fn play_batched_match(
         .take(config.concurrency)
         .map(|index| ArenaGame::new(&config, index))
         .collect();
-    let mut tally = PairTally::new(games);
+    let mut tally = RunTally::new(games, config.players);
     let mut sides = Vec::with_capacity(config.concurrency);
     let mut batches: [Vec<LeafRequest>; 2] = Default::default();
     loop {
@@ -99,109 +114,139 @@ pub fn play_batched_match(
     }
 }
 
-/// Results counted pair by pair, so that a stopped match never holds a
-/// game whose twin, dealt alike, is missing.
-struct PairTally {
+/// Results counted run by run, so that a stopped match never holds a game
+/// whose siblings, dealt alike, are missing.
+struct RunTally {
     games: u64,
-    unpaired: HashMap<u64, GameResult>,
+    players: u64,
+    pending: HashMap<u64, Vec<GameResult>>,
     result: MatchResult,
 }
 
-impl PairTally {
-    fn new(games: u64) -> Self {
+impl RunTally {
+    fn new(games: u64, players: u8) -> Self {
         Self {
             games,
-            unpaired: HashMap::new(),
+            players: u64::from(players),
+            pending: HashMap::new(),
             result: MatchResult::default(),
         }
     }
 
     /// Adds game `index`; true when the result changed.
     fn add(&mut self, index: u64, game: GameResult) -> bool {
-        let twin = index ^ 1;
-        if twin >= self.games {
-            self.result.record(game);
-            return true;
-        }
-        let Some(twin_game) = self.unpaired.remove(&twin) else {
-            self.unpaired.insert(index, game);
+        let first = index - index % self.players;
+        let run_length = self.players.min(self.games - first);
+        let run = self.pending.entry(first).or_default();
+        run.push(game);
+        if (run.len() as u64) < run_length {
             return false;
-        };
-        self.result.record(game);
-        self.result.record(twin_game);
+        }
+        for game in self.pending.remove(&first).expect("run just filled") {
+            self.result.record(game);
+        }
         true
     }
 }
 
-/// One game driven leaf by leaf, each side searching with its own
-/// randomness as a [`azul_mcts::MctsAgent`] built from the game's seed would.
+/// How the player at one seat moves.
+enum Seat {
+    /// Searching, its randomness kept between searches.
+    Searching {
+        side: Side,
+        config: SearchConfig,
+        rng: Option<Box<ChaCha8Rng>>,
+    },
+    /// Moving on its own.
+    Playing(Box<dyn Agent>),
+}
+
+impl Seat {
+    fn new(side: Side, player: Player<'_>, seed: u64) -> Self {
+        match player {
+            Player::Search(config) => Self::Searching {
+                side,
+                config,
+                rng: Some(Box::new(ChaCha8Rng::seed_from_u64(seed))),
+            },
+            Player::Agent(build) => Self::Playing(build(seed)),
+        }
+    }
+}
+
+/// One game driven leaf by leaf, each searching seat with its own
+/// randomness as a [`azul_mcts::MctsAgent`] built from its seed would.
 struct ArenaGame {
     index: u64,
     game: Game,
     contender_seat: PlayerId,
-    searches: [SearchConfig; 2],
-    /// Randomness of each side between its searches.
-    rngs: [Option<ChaCha8Rng>; 2],
-    /// Search of the side to move, once started.
-    search: Option<(Side, SearchSession)>,
+    seats: Vec<Seat>,
+    /// Search of the seat to move, once started.
+    search: Option<SearchSession>,
 }
 
 impl ArenaGame {
-    fn new(config: &BatchedConfig, index: u64) -> Self {
+    fn new(config: &BatchedConfig<'_>, index: u64) -> Self {
+        let (deal, contender_seat) = seating(index, config.players);
+        let mut opponent_seeds =
+            (0..).map(|rank| index + rank * OPPONENT_SEED_STRIDE + OPPONENT_SEED_OFFSET);
+        let seats = (0..config.players)
+            .map(|seat| {
+                if usize::from(seat) == contender_seat.index() {
+                    Seat::new(Side::Contender, config.contender, index)
+                } else {
+                    let seed = opponent_seeds.next().expect("endless seeds");
+                    Seat::new(Side::Opponent, config.opponent, seed)
+                }
+            })
+            .collect();
         Self {
             index,
-            game: Game::new(deal_seed(index)),
-            contender_seat: contender_seat(index),
-            searches: [config.contender, config.opponent],
-            rngs: [
-                Some(ChaCha8Rng::seed_from_u64(index)),
-                Some(ChaCha8Rng::seed_from_u64(index + OPPONENT_SEED_OFFSET)),
-            ],
+            game: Game::with_players(config.players, deal).expect("two to four players"),
+            contender_seat,
+            seats,
             search: None,
         }
     }
 
     /// Next leaf to evaluate and whose it is, playing every move whose
-    /// search is complete; `None` once the game is over.
+    /// search is complete and every move of a seat that does not search;
+    /// `None` once the game is over.
     fn request(&mut self) -> Option<(Side, LeafRequest)> {
         loop {
             self.game.outcome().is_none().then_some(())?;
-            if self.search.is_none() {
-                let side = self.side_to_move();
-                let rng = self.rngs[side.index()]
-                    .take()
-                    .expect("side is not searching");
-                let session =
-                    SearchSession::new(self.searches[side.index()], self.game.clone(), rng);
-                self.search = Some((side, session));
+            match &mut self.seats[self.game.current_player().index()] {
+                Seat::Playing(agent) => {
+                    let chosen = agent.choose(&self.game).expect("game is not over");
+                    self.game.play(chosen).expect("agents play legal moves");
+                }
+                Seat::Searching { side, config, rng } => {
+                    let session = self.search.get_or_insert_with(|| {
+                        let rng = rng.take().expect("seat is not searching");
+                        SearchSession::new(*config, self.game.clone(), *rng)
+                    });
+                    if let Some(request) = session.request() {
+                        return Some((*side, request));
+                    }
+                    self.play_searched_move();
+                }
             }
-            let (side, session) = self.search.as_mut().expect("a search is running");
-            if let Some(request) = session.request() {
-                return Some((*side, request));
-            }
-            self.play_searched_move();
         }
     }
 
     /// Answers the last request.
     fn resolve(&mut self, evaluation: &Evaluation) {
-        let (_, session) = self.search.as_mut().expect("a leaf was requested");
+        let session = self.search.as_mut().expect("a leaf was requested");
         session.resolve(evaluation);
-    }
-
-    fn side_to_move(&self) -> Side {
-        if self.game.current_player() == self.contender_seat {
-            Side::Contender
-        } else {
-            Side::Opponent
-        }
     }
 
     /// Plays the most visited move of the finished search.
     fn play_searched_move(&mut self) {
-        let (side, session) = self.search.take().expect("a search is running");
+        let session = self.search.take().expect("a search is running");
         let chosen = session.report().best_move().expect("game is not over");
-        self.rngs[side.index()] = Some(session.into_rng());
+        if let Seat::Searching { rng, .. } = &mut self.seats[self.game.current_player().index()] {
+            *rng = Some(Box::new(session.into_rng()));
+        }
         self.game.play(chosen).expect("search returns legal moves");
     }
 
@@ -213,10 +258,10 @@ impl ArenaGame {
 #[cfg(test)]
 mod tests {
     use azul_engine::Move;
-    use azul_mcts::{Agent, Evaluator, Mcts, MctsAgent, heuristic};
+    use azul_mcts::{Evaluator, Mcts, MctsAgent, heuristic};
 
     use super::*;
-    use crate::play_match;
+    use crate::{play_match, play_table_match};
 
     const SEARCH: SearchConfig = SearchConfig::puct(12);
 
@@ -226,9 +271,10 @@ mod tests {
         ..SEARCH
     };
 
-    const CONFIG: BatchedConfig = BatchedConfig {
-        contender: SEARCH,
-        opponent: SHALLOW,
+    const CONFIG: BatchedConfig<'static> = BatchedConfig {
+        contender: Player::Search(SEARCH),
+        opponent: Player::Search(SHALLOW),
+        players: 2,
         concurrency: 3,
     };
 
@@ -271,6 +317,50 @@ mod tests {
     }
 
     #[test]
+    fn batched_table_match_against_agents_reproduces_the_threaded_one() {
+        let shallow = |seed| agent(SHALLOW, seed);
+        let config = BatchedConfig {
+            opponent: Player::Agent(&shallow),
+            players: 3,
+            ..CONFIG
+        };
+
+        let batched = play_batched_match(config, 7, |_, requests| judge_batch(requests), |_| false);
+        let threaded = play_table_match(
+            |seed| agent(SEARCH, seed),
+            |seed| agent(SHALLOW, seed + OPPONENT_SEED_OFFSET),
+            3,
+            7,
+            2,
+        );
+
+        assert_eq!(batched, threaded);
+    }
+
+    #[test]
+    fn agents_that_do_not_search_send_no_leaves() {
+        let shallow = |seed| agent(SHALLOW, seed);
+        let config = BatchedConfig {
+            opponent: Player::Agent(&shallow),
+            players: 4,
+            ..CONFIG
+        };
+        let mut sides = Vec::new();
+
+        play_batched_match(
+            config,
+            4,
+            |side, requests| {
+                sides.push(side);
+                judge_batch(requests)
+            },
+            |_| false,
+        );
+
+        assert!(sides.iter().all(|&side| side == Side::Contender));
+    }
+
+    #[test]
     fn batches_never_exceed_the_concurrency() {
         let mut largest = 0;
         play_batched_match(
@@ -287,24 +377,29 @@ mod tests {
     }
 
     #[test]
-    fn stopping_keeps_whole_pairs() {
+    fn stopping_keeps_whole_runs() {
+        let config = BatchedConfig {
+            players: 3,
+            ..CONFIG
+        };
+
         let result = play_batched_match(
-            CONFIG,
+            config,
             20,
             |_, requests| judge_batch(requests),
             |result| result.games() >= 4,
         );
 
-        assert_eq!(result.games(), 4);
+        assert_eq!(result.games(), 6);
     }
 
     #[test]
-    fn unpaired_last_game_counts() {
-        let mut tally = PairTally::new(3);
+    fn short_last_run_counts() {
+        let mut tally = RunTally::new(5, 3);
 
         assert!(!tally.add(1, GameResult::Win));
-        assert!(tally.add(2, GameResult::Loss));
-        assert!(tally.add(0, GameResult::Draw));
-        assert_eq!(tally.result.games(), 3);
+        assert!(!tally.add(3, GameResult::Loss));
+        assert!(tally.add(4, GameResult::Draw));
+        assert_eq!(tally.result.games(), 2);
     }
 }
