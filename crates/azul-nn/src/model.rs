@@ -228,18 +228,18 @@ impl AzulNet {
             &device,
         );
         let mut token_type_embedding = two_player.token_type_embedding;
-        token_type_embedding.weight = Param::from_tensor(embedding.select(0, roles));
+        token_type_embedding.weight = trainable(embedding.select(0, roles));
 
         let mut value_output = two_player.value_output;
         let other_seats = MAX_PLAYER_COUNT - 1;
         let weight = value_output.weight.val();
         let [width, _] = weight.dims();
-        value_output.weight = Param::from_tensor(Tensor::cat(
+        value_output.weight = trainable(Tensor::cat(
             vec![weight, Tensor::zeros([width, other_seats], &device)],
             1,
         ));
         value_output.bias = value_output.bias.map(|bias| {
-            Param::from_tensor(Tensor::cat(
+            trainable(Tensor::cat(
                 vec![bias.val(), Tensor::zeros([other_seats], &device)],
                 0,
             ))
@@ -250,6 +250,13 @@ impl AzulNet {
             ..two_player
         }
     }
+}
+
+/// Parameter holding the values of `tensor`, computed from other ones: its
+/// values copied, so that autodiff tracks it as a leaf it can train.
+fn trainable<const D: usize>(tensor: Tensor<D>) -> Param<Tensor<D>> {
+    let device = tensor.device();
+    Param::from_tensor(Tensor::from_data(tensor.into_data(), &device))
 }
 
 /// Seat flags of the global token, `[batch, EXTRA_SEATS]`: 1 for every
@@ -369,6 +376,25 @@ mod tests {
         for (row, mover_weight) in value_weights.chunks(MAX_PLAYER_COUNT).zip(mover_weights) {
             assert_eq!(row, [mover_weight, 0.0, 0.0, 0.0]);
         }
+    }
+
+    #[test]
+    fn two_player_weights_can_be_trained() {
+        let device = device().autodiff();
+        let path = weights_file("trainable");
+        AzulNet::new(SMALL, &device)
+            .two_player_shape()
+            .save_file(&path)
+            .expect("saving succeeds");
+
+        let network = AzulNet::new(SMALL, &device).load_weights(&path);
+        let network = network.expect("two-player weights load");
+        let mut trainer = crate::Trainer::new(network, crate::TrainConfig::default());
+
+        let losses = trainer.step(Batch::new(&[opening_sample(1)], &device));
+        std::fs::remove_file(&path).ok();
+
+        assert!(losses.total().is_finite());
     }
 
     /// Policy logits and mover's win probability of the two-player network
