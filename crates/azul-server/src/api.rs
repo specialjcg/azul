@@ -24,10 +24,6 @@ use crate::view::{AnalysisView, GameView, MoveView};
 /// limit.
 pub const MAX_SIMULATIONS: u32 = 5_000;
 
-/// Simulations of an AI move in a game of three or four, which no network
-/// knows: a search with greedy playouts.
-pub const TABLE_SIMULATIONS: u32 = 1_000;
-
 /// Shared by every request: the games and sessions in progress and the
 /// search.
 pub struct AppState {
@@ -36,7 +32,6 @@ pub struct AppState {
     next_id: AtomicU64,
     next_seed: AtomicU64,
     max_simulations: u32,
-    pub(crate) table_simulations: u32,
     weights: Option<Bytes>,
     store: Option<GameStore>,
     authenticator: Option<Authenticator>,
@@ -53,7 +48,6 @@ impl AppState {
             next_id: AtomicU64::new(1),
             next_seed: AtomicU64::new(1),
             max_simulations: MAX_SIMULATIONS,
-            table_simulations: TABLE_SIMULATIONS,
             weights: None,
             store: None,
             authenticator: None,
@@ -66,16 +60,6 @@ impl AppState {
     pub fn with_max_simulations(self, max: u32) -> Self {
         Self {
             max_simulations: max,
-            ..self
-        }
-    }
-
-    /// The same state, searching `simulations` per AI move in games of
-    /// three or four.
-    #[must_use]
-    pub fn with_table_simulations(self, simulations: u32) -> Self {
-        Self {
-            table_simulations: simulations,
             ..self
         }
     }

@@ -9,8 +9,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use azul_engine::{Game, Move};
-use azul_mcts::{GreedyPolicy, Horizon, Mcts, Playout, SearchConfig};
+use azul_engine::Move;
 use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
@@ -236,8 +235,7 @@ fn with_session<T>(
 }
 
 /// Plays the AI's moves of session `code` in the background, for as long
-/// as one of its seats is to move. The network knows two-player games only;
-/// with more players the AI searches with greedy playouts.
+/// as one of its seats is to move.
 fn spawn_ai(state: &Arc<AppState>, code: String) {
     let state = Arc::clone(state);
     tokio::spawn(async move {
@@ -253,14 +251,10 @@ fn spawn_ai(state: &Arc<AppState>, code: String) {
             let searching = Arc::clone(&state);
             let game = job.game.clone();
             let Ok(Some(best)) = tokio::task::spawn_blocking(move || {
-                if game.player_count() == 2 {
-                    searching
-                        .searcher
-                        .search(&game, simulations, seed)
-                        .best_move()
-                } else {
-                    table_move(&game, searching.table_simulations, seed)
-                }
+                searching
+                    .searcher
+                    .search(&game, simulations, seed)
+                    .best_move()
             })
             .await
             else {
@@ -275,18 +269,6 @@ fn spawn_ai(state: &Arc<AppState>, code: String) {
             }
         }
     });
-}
-
-/// Best move of a search of `simulations` whose playouts go one round
-/// deep, `None` once the game is over.
-fn table_move(game: &Game, simulations: u32, seed: u64) -> Option<Move> {
-    let config = SearchConfig {
-        iterations: simulations,
-        ..SearchConfig::default()
-    };
-    let policy = GreedyPolicy::new(seed, GreedyPolicy::DEFAULT_EXPLORATION_RATE);
-    let playout = Playout::new(policy, Horizon::Rounds(1));
-    Mcts::new(config, playout, seed).search(game).best_move()
 }
 
 fn seat_token(headers: &HeaderMap) -> Result<&str, SessionApiError> {
@@ -325,22 +307,9 @@ mod tests {
     use crate::api::router;
     use crate::search::PuctSearcher;
 
-    /// Searches kept small for debug builds.
-    const TEST_TABLE_SIMULATIONS: u32 = 20;
-
     fn app() -> Router {
         let searcher = Box::new(PuctSearcher::new(Playout::random(0)));
-        let state = AppState::new(searcher).with_table_simulations(TEST_TABLE_SIMULATIONS);
-        router(Arc::new(state))
-    }
-
-    #[test]
-    fn table_move_is_legal_in_a_three_player_game() {
-        let game = Game::with_players(3, 1).expect("valid player count");
-
-        let best = table_move(&game, TEST_TABLE_SIMULATIONS, 2).expect("game is not over");
-
-        assert!(game.legal_moves().contains(&best));
+        router(Arc::new(AppState::new(searcher)))
     }
 
     async fn call(
