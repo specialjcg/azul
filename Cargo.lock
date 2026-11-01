@@ -435,6 +435,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "azul-dtc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "azul-engine",
+ "azul-mcts",
+ "azul-nn",
+ "serde_json",
+]
+
+[[package]]
 name = "azul-encoding"
 version = "0.1.0"
 dependencies = [

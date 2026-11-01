@@ -1,0 +1,17 @@
+[package]
+name = "azul-dtc"
+version = "0.1.0"
+description = "The network-guided AI behind the protocol of the Digital Tabletop Competition"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+azul-engine = { workspace = true, features = ["serde"] }
+azul-mcts.workspace = true
+azul-nn.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
