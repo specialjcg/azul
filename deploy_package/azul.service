@@ -11,6 +11,8 @@ ExecStart=/opt/azul/azul-server /opt/azul/data/model.bpk 3002 /opt/azul/static
 Restart=always
 RestartSec=5
 Environment=RUST_LOG=info
+# The network of games of three or four players.
+Environment=AZUL_TABLE_MODEL=/opt/azul/data/table-model.bpk
 # One shared vCPU without AVX2: about 75 ms per simulation.
 Environment=AZUL_MAX_SIMULATIONS=60
 # Accounts of eigenplay: JWT_SECRET, the secret of its login, copied by

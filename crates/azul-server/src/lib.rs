@@ -18,7 +18,7 @@ use tower_http::services::ServeDir;
 
 pub use api::{AiTurn, ApiError, AppState, MAX_SIMULATIONS, NewGame, SearchRequest, router};
 pub use auth::{Account, Authenticator, SESSION_COOKIE};
-pub use search::{PuctSearcher, Searcher};
+pub use search::{BySeats, PuctSearcher, Searcher};
 pub use session::{
     AiJob, IDLE_TIMEOUT, SEATS, SeatKind, SeatView, Session, SessionError, SessionView,
 };

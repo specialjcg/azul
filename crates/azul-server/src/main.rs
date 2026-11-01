@@ -1,17 +1,20 @@
 //! `azul-server <model> [port] [static dir]`: plays against the network on
 //! `http://localhost:<port>` (8080 and `frontend/dist` by default). The
 //! `AZUL_MAX_SIMULATIONS` variable lowers the simulations one request may ask
-//! for, for small machines; `AZUL_GAMES_DIR` names a directory to keep games
+//! for, for small machines; `AZUL_TABLE_MODEL` names another network for
+//! games of three or four players; `AZUL_GAMES_DIR` names a directory to keep games
 //! in, so that they survive a restart. Browsers download the network from `/api/model`
 //! to search on their own. With `JWT_SECRET`, the secret of the eigenplay login,
 //! players logged in there are named; `AUTH_COOKIE_DOMAIN` is the domain its
 //! session cookie is cleared for at logout.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use azul_nn::{ModelConfig, NetworkEvaluator, default_device};
-use azul_server::{AppState, Authenticator, GameStore, MAX_SIMULATIONS, PuctSearcher, app};
+use azul_server::{
+    AppState, Authenticator, BySeats, GameStore, MAX_SIMULATIONS, PuctSearcher, Searcher, app,
+};
 
 const DEFAULT_PORT: u16 = 8080;
 const DEFAULT_STATIC_DIR: &str = "frontend/dist";
@@ -43,13 +46,16 @@ async fn main() -> Result<()> {
         .context("AZUL_MAX_SIMULATIONS must be a number")?
         .unwrap_or(MAX_SIMULATIONS);
 
-    let weights =
-        std::fs::read(&model).with_context(|| format!("cannot read {}", model.display()))?;
-    let evaluator =
-        NetworkEvaluator::from_bytes(weights.clone(), ModelConfig::default(), default_device())?;
-    let mut state = AppState::new(Box::new(PuctSearcher::new(evaluator)))
-        .with_max_simulations(max_simulations)
-        .with_weights(weights);
+    let (weights, searcher) = network(&model)?;
+    let mut state = if let Some(table_model) = std::env::var_os("AZUL_TABLE_MODEL") {
+        let (table_weights, table_searcher) = network(Path::new(&table_model))?;
+        AppState::new(Box::new(BySeats::new(searcher, table_searcher)))
+            .with_table_weights(table_weights)
+    } else {
+        AppState::new(searcher)
+    }
+    .with_max_simulations(max_simulations)
+    .with_weights(weights);
     if let Some(dir) = std::env::var_os("AZUL_GAMES_DIR") {
         let dir = PathBuf::from(dir);
         let store =
@@ -73,4 +79,13 @@ async fn main() -> Result<()> {
     println!("Azul on http://localhost:{port}");
     axum::serve(listener, app(state, &static_dir)).await?;
     Ok(())
+}
+
+/// The weights in `model` and a searcher guided by them.
+fn network(model: &Path) -> Result<(Vec<u8>, Box<dyn Searcher>)> {
+    let weights =
+        std::fs::read(model).with_context(|| format!("cannot read {}", model.display()))?;
+    let evaluator =
+        NetworkEvaluator::from_bytes(weights.clone(), ModelConfig::default(), default_device())?;
+    Ok((weights, Box::new(PuctSearcher::new(evaluator))))
 }

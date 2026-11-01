@@ -33,6 +33,7 @@ pub struct AppState {
     next_seed: AtomicU64,
     max_simulations: u32,
     weights: Option<Bytes>,
+    table_weights: Option<Bytes>,
     store: Option<GameStore>,
     authenticator: Option<Authenticator>,
     pub(crate) searcher: Box<dyn Searcher>,
@@ -49,6 +50,7 @@ impl AppState {
             next_seed: AtomicU64::new(1),
             max_simulations: MAX_SIMULATIONS,
             weights: None,
+            table_weights: None,
             store: None,
             authenticator: None,
             searcher,
@@ -89,6 +91,16 @@ impl AppState {
     pub fn with_weights(self, weights: Vec<u8>) -> Self {
         Self {
             weights: Some(Bytes::from(weights)),
+            ..self
+        }
+    }
+
+    /// The same state, handing `weights` to browsers for games of three or
+    /// four players instead of the two-player ones.
+    #[must_use]
+    pub fn with_table_weights(self, weights: Vec<u8>) -> Self {
+        Self {
+            table_weights: Some(Bytes::from(weights)),
             ..self
         }
     }
@@ -220,6 +232,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/api/model", get(show_weights))
+        .route("/api/model/table", get(show_table_weights))
         .route("/api/games", post(create_game))
         .route("/api/games/{id}", get(show_game))
         .route("/api/games/{id}/position", get(show_position))
@@ -233,7 +246,21 @@ pub fn router(state: Arc<AppState>) -> Router {
 
 /// The weights the server searches with, for the AI in the browser.
 async fn show_weights(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
-    let weights = state.weights.clone().ok_or(ApiError::NoWeights)?;
+    weights_response(state.weights.clone())
+}
+
+/// The weights of games of three or four, the two-player ones without them.
+async fn show_table_weights(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
+    weights_response(
+        state
+            .table_weights
+            .clone()
+            .or_else(|| state.weights.clone()),
+    )
+}
+
+fn weights_response(weights: Option<Bytes>) -> Result<Response, ApiError> {
+    let weights = weights.ok_or(ApiError::NoWeights)?;
     Ok((
         [(header::CONTENT_TYPE, "application/octet-stream")],
         weights,
@@ -471,6 +498,37 @@ mod tests {
                 .as_ref(),
             [1, 2, 3]
         );
+    }
+
+    async fn table_weights(state: AppState) -> Vec<u8> {
+        router(Arc::new(state))
+            .oneshot(
+                Request::get("/api/model/table")
+                    .body(Body::empty())
+                    .expect("valid request"),
+            )
+            .await
+            .expect("routes answer")
+            .into_body()
+            .collect()
+            .await
+            .expect("a body")
+            .to_bytes()
+            .to_vec()
+    }
+
+    #[tokio::test]
+    async fn table_weights_fall_back_to_the_two_player_ones() {
+        let state = || {
+            AppState::new(Box::new(PuctSearcher::new(Playout::random(0))))
+                .with_weights(vec![1, 2, 3])
+        };
+
+        let own = table_weights(state().with_table_weights(vec![4, 5])).await;
+        let fallback = table_weights(state()).await;
+
+        assert_eq!(own, [4, 5]);
+        assert_eq!(fallback, [1, 2, 3]);
     }
 
     #[tokio::test]

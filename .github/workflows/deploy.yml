@@ -1,8 +1,9 @@
 name: Deploy to VPS
 
-# Builds azul-server and the front, fetches the model of the release named
-# by the MODEL_RELEASE variable, and installs them in /opt/azul on the VPS,
-# prepared once by bootstrap.yml.
+# Builds azul-server and the front, fetches the models of the releases named
+# by the MODEL_RELEASE (two players) and TABLE_MODEL_RELEASE (three or four,
+# MODEL_RELEASE by default) variables, and installs them in /opt/azul on the
+# VPS, prepared once by bootstrap.yml.
 on:
   workflow_dispatch:
   push:
@@ -21,6 +22,7 @@ env:
   CARGO_TERM_COLOR: always
   SSH_TUNNEL_HOST: ${{ vars.SSH_TUNNEL_HOST }}
   MODEL_RELEASE: ${{ vars.MODEL_RELEASE || 'model-gen11' }}
+  TABLE_MODEL_RELEASE: ${{ vars.TABLE_MODEL_RELEASE || vars.MODEL_RELEASE || 'model-gen11' }}
 
 jobs:
   deploy:
@@ -58,7 +60,9 @@ jobs:
       - name: Download model
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download "$MODEL_RELEASE" --pattern '*.bpk' --output model.bpk
+        run: |
+          gh release download "$MODEL_RELEASE" --pattern '*.bpk' --output model.bpk
+          gh release download "$TABLE_MODEL_RELEASE" --pattern '*.bpk' --output table-model.bpk
 
       - uses: ./.github/actions/vps-access
         with:
@@ -72,6 +76,8 @@ jobs:
           # so that a retried copy overwrites rather than merges.
           retry vps_copy target/release/azul-server /opt/azul/azul-server.new
           retry vps_copy model.bpk /opt/azul/data/model.bpk.new
+          retry vps_copy table-model.bpk /opt/azul/data/table-model.bpk.new
+          retry vps_copy deploy_package/azul.service /opt/azul/azul.service.new
           retry vps_copy static.tgz /opt/azul/static.tgz
           # Idempotent: the gateway may cut it midway, and retry replays it.
           FINALIZE=$(cat <<'FINALIZE'
@@ -84,6 +90,12 @@ jobs:
           systemctl stop azul || true
           [ ! -f azul-server.new ] || mv -f azul-server.new azul-server
           [ ! -f data/model.bpk.new ] || mv -f data/model.bpk.new data/model.bpk
+          [ ! -f data/table-model.bpk.new ] || mv -f data/table-model.bpk.new data/table-model.bpk
+          if [ -f azul.service.new ]; then
+            install -m 644 azul.service.new /etc/systemd/system/azul.service
+            rm -f azul.service.new
+            systemctl daemon-reload
+          fi
           if [ -d static.new ]; then
             rm -rf static && mv static.new static && rm -f static.tgz
           fi
