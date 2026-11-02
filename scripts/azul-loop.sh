@@ -5,12 +5,14 @@
 # generation named in $DATA/best. Each generation k:
 #   1. self-play with the best model into gen<k>/, one part per GPU;
 #   2. trains model-gen<k>.bpk from the best model's weights, on the
-#      shards of the last $WINDOW generations plus $EXTRA_DATA, on the
-#      first GPU, while the others already play their part of gen<k+1>
-#      with the same best model;
-#   3. plays it against the best model, promoting it only on a Stronger
-#      SPRT verdict; with $MULTI_ARENA, also plays it against greedy at
-#      more players (see below).
+#      shards of the last $WINDOW generations found in $DATA up to k plus
+#      $EXTRA_DATA, on the first GPU, while the others already play their
+#      part of gen<k+1> with the same best model;
+#   3. plays it against the best model at $ARENA_PLAYERS players, promoting
+#      it only on a Stronger SPRT verdict.
+# One $DATA holds one line of networks: two players in ~/azul-data, three
+# and four in another, e.g. DATA=~/azul-data-table ARENA_PLAYERS=4
+# SELFPLAY_OPTIONS="--players 3,4" EXTRA_DATA= azul-loop.sh 5.
 # Finished steps leave a marker in gen<k>/, so a rerun resumes where the
 # last one stopped. One line per generation goes to $DATA/loop.log.
 set -euo pipefail
@@ -28,35 +30,20 @@ SELFPLAY_PRECISION=${SELFPLAY_PRECISION:-half}
 # Extra self-play options, e.g. "--fast 50 --full-fraction 0.25".
 SELFPLAY_OPTIONS=${SELFPLAY_OPTIONS:-}
 WINDOW=${WINDOW:-2}
-EXTRA_DATA=${EXTRA_DATA:-faience}
+# Set but empty for no extra data.
+EXTRA_DATA=${EXTRA_DATA-faience}
 EPOCHS=${EPOCHS:-10}
 TRAIN_OPTIONS=${TRAIN_OPTIONS:---value-weight 0.5 --weight-decay 0.01 --dropout 0.1}
 ARENA_GAMES=${ARENA_GAMES:-3000}
-# Optional "<players>:<games>": each generation also faces greedy at that
-# many players, and is promoted when it beats the best model's score there,
-# kept in $DATA/best-<players>p, unless the two-player SPRT, then a
-# guard against losing more than 20 Elo, finds it weaker.
-MULTI_ARENA=${MULTI_ARENA:-}
-if [[ -n $MULTI_ARENA ]]; then
-  SPRT=${SPRT:--20,0}
-else
-  SPRT=${SPRT:-0,15}
-fi
+# Players at the arena's tables, each new model against the best model.
+ARENA_PLAYERS=${ARENA_PLAYERS:-2}
+SPRT=${SPRT:-0,15}
 # A GPU using more memory than this is taken by someone else.
 BUSY_MIB=${BUSY_MIB:-500}
 
 cd "$DATA"
 [[ -f best ]] || { echo "missing $DATA/best (e.g. echo 4 > best)" >&2; exit 1; }
 [[ -f loop-next ]] || echo $(($(cat best) + 1)) > loop-next
-if [[ -n $MULTI_ARENA ]]; then
-  MULTI_PLAYERS=${MULTI_ARENA%%:*}
-  MULTI_GAMES=${MULTI_ARENA#*:}
-  MULTI_BEST=best-${MULTI_PLAYERS}p
-  [[ -f $MULTI_BEST ]] || {
-    echo "missing $DATA/$MULTI_BEST, the best model's score against greedy (e.g. echo 55.2 > $MULTI_BEST)" >&2
-    exit 1
-  }
-fi
 
 log() { echo "$(date '+%F %T') $*" >&2; }
 
@@ -118,13 +105,21 @@ selfplay_ahead() {
   AHEAD_PID=$!
 }
 
+# The last $WINDOW generations in $DATA up to <k>, oldest first.
+window() {
+  local k=$1
+  ls -d gen*/ | tr -d / | sed -n 's/^gen\([0-9]*\)$/\1/p' | awk -v k="$k" '$1 <= k' | sort -n |
+    tail -n "$WINDOW" | sed 's/^/gen/'
+}
+
 train() {
   local k=$1 best=$2 mix=mix$1 source shard
   [[ -f gen$k/.train.done ]] && return
   rm -rf "$mix" && mkdir -p "$mix"
-  for source in $(seq "$((k - WINDOW + 1))" "$k" | sed 's/^/gen/') $EXTRA_DATA; do
+  for source in $(window "$k") $EXTRA_DATA; do
     [[ -d $source ]] || continue
-    find "$source" -name '*.bin' | while read -r shard; do
+    # The slash follows a generation linked from another $DATA.
+    find "$source/" -name '*.bin' | while read -r shard; do
       ln -sf "../$shard" "$mix/${shard//\//-}"
     done
   done
@@ -140,30 +135,9 @@ arena() {
   [[ -f gen$k/.arena.done ]] && return
   wait_gpus "${GPUS[0]}"
   CUDA_VISIBLE_DEVICES=${GPUS[0]} "$BIN/azul-arena" "$ARENA_GAMES" \
-    "puct:$ARENA_ITERATIONS:model-gen$k.bpk" "puct:$ARENA_ITERATIONS:model-gen$best.bpk" --sprt "$SPRT" --half \
+    "puct:$ARENA_ITERATIONS:model-gen$k.bpk" "puct:$ARENA_ITERATIONS:model-gen$best.bpk" --players "$ARENA_PLAYERS" --sprt "$SPRT" --half \
     > "arena-gen$k-gen$best.log" 2>&1
   touch "gen$k/.arena.done"
-}
-
-# Plays generation <k> against greedy at $MULTI_PLAYERS players.
-multi_arena() {
-  local k=$1
-  [[ -f gen$k/.multi-arena.done ]] && return
-  wait_gpus "${GPUS[0]}"
-  CUDA_VISIBLE_DEVICES=${GPUS[0]} "$BIN/azul-arena" "$MULTI_GAMES" \
-    "puct:$ARENA_ITERATIONS:model-gen$k.bpk" greedy --players "$MULTI_PLAYERS" --half \
-    > "arena-gen$k-greedy-${MULTI_PLAYERS}p.log" 2>&1
-  touch "gen$k/.multi-arena.done"
-}
-
-# Whether the generation just measured replaces the best model.
-promoted() {
-  if [[ -z $MULTI_ARENA ]]; then
-    [[ $verdict == Stronger ]]
-  else
-    [[ $verdict != NotStronger && -n $multi ]] &&
-      awk -v new="$multi" -v old="$(cat "$MULTI_BEST")" 'BEGIN { exit !(new > old) }'
-  fi
 }
 
 for _ in $(seq "$GENERATIONS"); do
@@ -180,17 +154,8 @@ for _ in $(seq "$GENERATIONS"); do
     echo $((k + 1)) > loop-next
     continue
   fi
-  log "gen$k: arena against gen$best"
+  log "gen$k: arena against gen$best at $ARENA_PLAYERS players"
   arena "$k" "$best"
-  multi=
-  multi_record=
-  if [[ -n $MULTI_ARENA ]]; then
-    log "gen$k: arena against greedy at $MULTI_PLAYERS players"
-    multi_arena "$k"
-    multi_log=arena-gen$k-greedy-${MULTI_PLAYERS}p.log
-    multi=$(grep -o 'score [0-9.]*' "$multi_log" | tail -1 | grep -o '[0-9.]*$' || true)
-    multi_record=" ${MULTI_PLAYERS}p vs greedy: score $multi % (best $(cat "$MULTI_BEST") %);"
-  fi
 
   arena_log=arena-gen$k-gen$best.log
   verdict=$(sed -n 's/^SPRT: LLR \(.*\), \(.*\)$/\2/p' "$arena_log")
@@ -199,16 +164,13 @@ for _ in $(seq "$GENERATIONS"); do
   record=$(grep -o '[0-9]* wins, [0-9]* losses, [0-9]* draws' "$arena_log" | tail -1)
   value=$(grep -B1 'best validation value' "train-gen$k.log" | grep -o 'validation Losses.*value: [0-9.]*' |
     tail -1 | grep -o '[0-9.]*$')
-  if promoted; then
+  if [[ $verdict == Stronger ]]; then
     echo "$k" > best
-    if [[ -n $MULTI_ARENA ]]; then
-      echo "$multi" > "$MULTI_BEST"
-    fi
     decision="promoted"
   else
     decision="rejected"
   fi
-  echo "$(date '+%F %T') gen$k vs gen$best: $record, $score, LLR $llr, $verdict;$multi_record -> $decision;" \
+  echo "$(date '+%F %T') gen$k vs gen$best: $record, $score, LLR $llr, $verdict -> $decision;" \
     "validation value $value; $(((SECONDS - started) / 60)) min" >> loop.log
   echo $((k + 1)) > loop-next
 done

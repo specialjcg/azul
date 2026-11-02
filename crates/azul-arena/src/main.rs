@@ -174,6 +174,7 @@ fn parse_arguments() -> Result<Arguments> {
         sprt: None,
         half_precision: false,
     };
+    let mut sprt_bounds = None;
     let mut options = options;
     while let [option, rest @ ..] = options {
         options = rest;
@@ -194,17 +195,27 @@ fn parse_arguments() -> Result<Arguments> {
                     let concurrency = value.parse().context("--concurrent takes a game count")?;
                     parsed.concurrency = Some(concurrency);
                 } else {
-                    parsed.sprt = Some(parse_sprt(value)?);
+                    sprt_bounds = Some(parse_sprt(value)?);
                 }
             }
             _ => bail!(USAGE),
         }
     }
+    // Built once the player count is known, whatever the option order.
+    parsed.sprt = sprt_bounds.map(|(elo0, elo1)| {
+        Sprt::new(
+            elo0,
+            elo1,
+            parsed.players,
+            Sprt::DEFAULT_ERROR_RATE,
+            Sprt::DEFAULT_ERROR_RATE,
+        )
+    });
     Ok(parsed)
 }
 
 /// Parses `<elo0>,<elo1>`.
-fn parse_sprt(value: &str) -> Result<Sprt> {
+fn parse_sprt(value: &str) -> Result<(f64, f64)> {
     let (elo0, elo1) = value
         .split_once(',')
         .context("--sprt takes <elo0>,<elo1>")?;
@@ -213,10 +224,5 @@ fn parse_sprt(value: &str) -> Result<Sprt> {
     if elo0 >= elo1 {
         bail!("--sprt needs elo0 < elo1");
     }
-    Ok(Sprt::new(
-        elo0,
-        elo1,
-        Sprt::DEFAULT_ERROR_RATE,
-        Sprt::DEFAULT_ERROR_RATE,
-    ))
+    Ok((elo0, elo1))
 }

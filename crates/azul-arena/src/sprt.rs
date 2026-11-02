@@ -32,12 +32,13 @@ impl Sprt {
     /// Error rate used for both kinds of mistakes by default.
     pub const DEFAULT_ERROR_RATE: f64 = 0.05;
 
-    /// Test of `elo0` against `elo1` with the given error rates.
+    /// Test of `elo0` against `elo1` at tables of `players`, with the given
+    /// error rates.
     #[must_use]
-    pub fn new(elo0: f64, elo1: f64, alpha: f64, beta: f64) -> Self {
+    pub fn new(elo0: f64, elo1: f64, players: u8, alpha: f64, beta: f64) -> Self {
         Self {
-            null_score: expected_score(elo0),
-            alternative_score: expected_score(elo1),
+            null_score: expected_score(elo0, players),
+            alternative_score: expected_score(elo1, players),
             lower_bound: (beta / (1.0 - alpha)).ln(),
             upper_bound: ((1.0 - beta) / alpha).ln(),
         }
@@ -74,9 +75,11 @@ impl Sprt {
     }
 }
 
-/// Expected score of a side `elo` points stronger.
-fn expected_score(elo: f64) -> f64 {
-    1.0 / (1.0 + 10_f64.powf(-elo / 400.0))
+/// Expected score of a side `elo` points stronger than each of the others
+/// at a table of `players`: its share of the table when even.
+fn expected_score(elo: f64, players: u8) -> f64 {
+    let others = f64::from(players) - 1.0;
+    1.0 / (1.0 + others * 10_f64.powf(-elo / 400.0))
 }
 
 #[cfg(test)]
@@ -95,6 +98,7 @@ mod tests {
         Sprt::new(
             0.0,
             35.0,
+            2,
             Sprt::DEFAULT_ERROR_RATE,
             Sprt::DEFAULT_ERROR_RATE,
         )
@@ -102,8 +106,26 @@ mod tests {
 
     #[test]
     fn thirty_five_elo_is_a_score_of_fifty_five_percent() {
-        assert!((expected_score(35.0) - 0.5502).abs() < 1e-4);
-        assert!((expected_score(0.0) - 0.5).abs() < f64::EPSILON);
+        assert!((expected_score(35.0, 2) - 0.5502).abs() < 1e-4);
+        assert!((expected_score(0.0, 2) - 0.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn even_contender_scores_its_share_of_the_table() {
+        assert!((expected_score(0.0, 4) - 0.25).abs() < f64::EPSILON);
+        assert!((expected_score(0.0, 3) - 1.0 / 3.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn stronger_contender_scores_more_than_its_share() {
+        assert!(expected_score(35.0, 4) > 0.25);
+    }
+
+    #[test]
+    fn even_share_of_a_four_player_table_rejects_the_contender() {
+        let sprt = Sprt::new(0.0, 35.0, 4, Sprt::DEFAULT_ERROR_RATE, Sprt::DEFAULT_ERROR_RATE);
+
+        assert_eq!(sprt.verdict(&result(250, 750)), Verdict::NotStronger);
     }
 
     #[test]
