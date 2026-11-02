@@ -9,7 +9,7 @@
 //! Options: `--value-weight <w>` (default 1), `--margin-weight <w>`
 //! (default 0.5, the margin head learning from format 2 shards only),
 //! `--weight-decay <d>` (default 1e-4), `--dropout <p>` (default 0), `--patience <epochs>`
-//! (default 2).
+//! (default 2), `--learning-rate <r>` (default 1e-3).
 
 use std::fs::File;
 use std::io::BufReader;
@@ -47,7 +47,7 @@ struct Arguments {
 }
 
 const USAGE: &str = "usage: azul-train [--value-weight <w>] [--margin-weight <w>] [--weight-decay <d>] \
-    [--dropout <p>] [--patience <epochs>] <shard-dir> <model-file> [epochs [init-model]]";
+    [--dropout <p>] [--patience <epochs>] [--learning-rate <r>] <shard-dir> <model-file> [epochs [init-model]]";
 const DEFAULT_PATIENCE: usize = 2;
 
 fn parse_arguments(arguments: &[String]) -> Result<Arguments> {
@@ -70,6 +70,7 @@ fn parse_arguments(arguments: &[String]) -> Result<Arguments> {
             "weight-decay" => train.weight_decay = parse_number(option, value)?,
             "dropout" => dropout = parse_number(option, value)?,
             "patience" => patience = parse_number(option, value)?,
+            "learning-rate" => train.learning_rate = parse_number(option, value)?,
             _ => bail!("unknown option --{option}\n{USAGE}"),
         }
     }
