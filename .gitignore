@@ -2,3 +2,7 @@
 /models
 /frontend/dist
 /frontend/elm-stuff
+/funsearch/runs
+/funsearch/gains
+__pycache__
+/funsearch/funsearch.log
