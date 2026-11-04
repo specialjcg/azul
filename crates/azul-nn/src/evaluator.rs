@@ -19,7 +19,12 @@ pub struct NetworkEvaluator {
     device: Device,
     /// Precision of the network weights, hence of its inputs.
     precision: FloatDType,
+    /// Added to the move logits before their softmax.
+    logit_bonus: Option<LogitBonus>,
 }
+
+/// Bonus in logits of each move of a position, in the order of the moves.
+pub type LogitBonus = fn(&Game, &[Move]) -> Vec<f32>;
 
 impl NetworkEvaluator {
     /// Evaluator running `network` on `device` (a device without autodiff).
@@ -29,6 +34,16 @@ impl NetworkEvaluator {
             network,
             device,
             precision: FloatDType::F32,
+            logit_bonus: None,
+        }
+    }
+
+    /// Same network, `bonus` added to its move logits before their softmax.
+    #[must_use]
+    pub fn with_logit_bonus(self, bonus: LogitBonus) -> Self {
+        Self {
+            logit_bonus: Some(bonus),
+            ..self
         }
     }
 
@@ -96,7 +111,7 @@ impl NetworkEvaluator {
                 None => {
                     let (seat_values, logits) =
                         predictions.next().expect("one prediction per open game");
-                    from_prediction(request, &seat_values, &logits)
+                    from_prediction(request, &seat_values, &logits, self.logit_bonus)
                 }
             })
             .collect()
@@ -136,14 +151,25 @@ impl Evaluator for NetworkEvaluator {
 
 /// Evaluation from the seat values of `request`'s position, put back in
 /// turn order.
-fn from_prediction(request: &LeafRequest, seat_values: &[f32], logits: &[f32]) -> Evaluation {
+fn from_prediction(
+    request: &LeafRequest,
+    seat_values: &[f32],
+    logits: &[f32],
+    bonus: Option<LogitBonus>,
+) -> Evaluation {
     let mut shares = [0.0; MAX_PLAYER_COUNT];
     for (player, &value) in seats(&request.game).zip(seat_values) {
         shares[player.index()] = f64::from(value);
     }
     Evaluation {
         value: Value::from_shares(shares),
-        priors: softmax_over(logits, &request.moves),
+        priors: softmax_over(
+            logits,
+            &request.moves,
+            bonus
+                .map(|bonus| bonus(&request.game, &request.moves))
+                .as_deref(),
+        ),
     }
 }
 
@@ -165,11 +191,15 @@ impl ModuleMapper for CastWeights {
     }
 }
 
-/// Probabilities of `moves` alone, from the logits of every move slot.
-fn softmax_over(logits: &[f32], moves: &[Move]) -> Vec<f32> {
+/// Probabilities of `moves` alone, from the logits of every move slot plus
+/// the bonus of each move, if any.
+fn softmax_over(logits: &[f32], moves: &[Move], bonus: Option<&[f32]>) -> Vec<f32> {
     let move_logits: Vec<f32> = moves
         .iter()
-        .map(|&candidate| logits[slot_of(candidate)])
+        .enumerate()
+        .map(|(rank, &candidate)| {
+            logits[slot_of(candidate)] + bonus.and_then(|bonus| bonus.get(rank)).unwrap_or(&0.0)
+        })
         .collect();
     let highest = move_logits
         .iter()
@@ -214,6 +244,32 @@ mod tests {
 
         assert_eq!(evaluation.priors.len(), moves.len());
         let total: f32 = evaluation.priors.iter().sum();
+        assert!((total - 1.0).abs() < 1e-4, "priors sum to {total}");
+    }
+
+    fn favour_first_move(_game: &Game, moves: &[Move]) -> Vec<f32> {
+        let mut bonuses = vec![0.0; moves.len()];
+        bonuses[0] = 5.0;
+        bonuses
+    }
+
+    #[test]
+    fn logit_bonus_multiplies_the_odds_of_its_move() {
+        let game = Game::new(1);
+        let moves = game.legal_moves();
+        let plain = evaluator();
+        let favoured = plain.clone().with_logit_bonus(favour_first_move);
+
+        let before = plain.clone().evaluate(game.clone(), &moves).priors;
+        let after = favoured.clone().evaluate(game, &moves).priors;
+
+        let odds = |priors: &[f32]| priors[0] / priors[1];
+        let ratio = odds(&after) / odds(&before);
+        assert!(
+            (ratio - 5.0_f32.exp()).abs() / 5.0_f32.exp() < 1e-3,
+            "odds × {ratio}"
+        );
+        let total: f32 = after.iter().sum();
         assert!((total - 1.0).abs() < 1e-4, "priors sum to {total}");
     }
 

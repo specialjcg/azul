@@ -429,6 +429,7 @@ dependencies = [
  "azul-engine",
  "azul-mcts",
  "azul-nn",
+ "azul-prior-bonus",
  "rand_chacha 0.10.0",
  "serde_json",
  "thiserror 2.0.21",
@@ -482,6 +483,13 @@ dependencies = [
  "azul-mcts",
  "burn",
  "rand_chacha 0.10.0",
+]
+
+[[package]]
+name = "azul-prior-bonus"
+version = "0.1.0"
+dependencies = [
+ "azul-engine",
 ]
 
 [[package]]

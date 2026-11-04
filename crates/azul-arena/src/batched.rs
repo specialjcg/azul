@@ -30,6 +30,9 @@ pub struct BatchedConfig<'a> {
     pub players: u8,
     /// Games in progress at once, hence the largest batch per side.
     pub concurrency: usize,
+    /// Number of the first game, whose deal and seeds the match starts
+    /// from: a multiple of `players`, so that runs stay dealt alike.
+    pub first_game: u64,
 }
 
 /// One side of the match.
@@ -187,13 +190,14 @@ struct ArenaGame {
 
 impl ArenaGame {
     fn new(config: &BatchedConfig<'_>, index: u64) -> Self {
-        let (deal, contender_seat) = seating(index, config.players);
+        let number = config.first_game + index;
+        let (deal, contender_seat) = seating(number, config.players);
         let mut opponent_seeds =
-            (0..).map(|rank| index + rank * OPPONENT_SEED_STRIDE + OPPONENT_SEED_OFFSET);
+            (0..).map(|rank| number + rank * OPPONENT_SEED_STRIDE + OPPONENT_SEED_OFFSET);
         let seats = (0..config.players)
             .map(|seat| {
                 if usize::from(seat) == contender_seat.index() {
-                    Seat::new(Side::Contender, config.contender, index)
+                    Seat::new(Side::Contender, config.contender, number)
                 } else {
                     let seed = opponent_seeds.next().expect("endless seeds");
                     Seat::new(Side::Opponent, config.opponent, seed)
@@ -276,6 +280,7 @@ mod tests {
         opponent: Player::Search(SHALLOW),
         players: 2,
         concurrency: 3,
+        first_game: 0,
     };
 
     /// Deterministic leaf judge: heuristic value, uniform priors.

@@ -1,5 +1,9 @@
-//! `azul-arena <games> <contender> <opponent> [--players <n>] [--concurrent <n>] [--sprt <elo0>,<elo1>] [--half]`,
-//! agents being `random`, `greedy`, `mcts:<iterations>` or `puct:<iterations>:<model-file>`.
+//! `azul-arena <games> <contender> <opponent> [--players <n>] [--concurrent <n>] [--sprt <elo0>,<elo1>] [--half] [--first-game <n>]`,
+//! agents being `random`, `greedy`, `mcts:<iterations>` or `puct[b]:<iterations>:<model-file>`
+//! (`puctb` adding `azul_prior_bonus::bonus` to the network's move logits).
+//!
+//! With `--first-game`, a batched match deals from game `<n>` on, a multiple
+//! of the player count, rather than from game 0.
 //!
 //! With `--players` (2 by default, at most 4), the contender faces that many
 //! players less one copies of the opponent.
@@ -25,7 +29,7 @@ use azul_nn::NetworkEvaluator;
 /// Games in progress at once between two networks, hence their batch size.
 const DEFAULT_CONCURRENCY: usize = 256;
 
-const USAGE: &str = "usage: azul-arena <games> <contender> <opponent> [--players <n>] [--concurrent <n>] [--sprt <elo0>,<elo1>] [--half]";
+const USAGE: &str = "usage: azul-arena <games> <contender> <opponent> [--players <n>] [--concurrent <n>] [--sprt <elo0>,<elo1>] [--half] [--first-game <n>]";
 
 /// Players of a game unless `--players` says otherwise.
 const DEFAULT_PLAYERS: u8 = 2;
@@ -38,6 +42,7 @@ struct Arguments {
     concurrency: Option<usize>,
     sprt: Option<Sprt>,
     half_precision: bool,
+    first_game: u64,
 }
 
 fn main() -> Result<()> {
@@ -50,8 +55,12 @@ fn main() -> Result<()> {
     let result = if uses_network(&contender) || uses_network(&opponent) {
         play_batched(&arguments, &contender, &opponent)
     } else {
-        if arguments.concurrency.is_some() || arguments.sprt.is_some() || arguments.half_precision {
-            bail!("--concurrent, --sprt and --half need a puct agent");
+        if arguments.concurrency.is_some()
+            || arguments.sprt.is_some()
+            || arguments.half_precision
+            || arguments.first_game != 0
+        {
+            bail!("--concurrent, --sprt, --half and --first-game need a puct agent");
         }
         play_table_match(
             |seed| contender.build(seed),
@@ -79,6 +88,13 @@ fn main() -> Result<()> {
             100.0 / f64::from(arguments.players)
         );
     }
+    if azul_prior_bonus::calls() > 0 {
+        println!(
+            "prior bonus: {} calls, {} repaired",
+            azul_prior_bonus::calls(),
+            azul_prior_bonus::repairs()
+        );
+    }
     if let Some(sprt) = arguments.sprt {
         println!(
             "SPRT: LLR {:.2}, {:?}",
@@ -104,6 +120,7 @@ fn play_batched(
         opponent: opponent_player,
         players: arguments.players,
         concurrency: arguments.concurrency.unwrap_or(DEFAULT_CONCURRENCY),
+        first_game: arguments.first_game,
     };
     let mut reported = 0;
     play_batched_match(
@@ -173,6 +190,7 @@ fn parse_arguments() -> Result<Arguments> {
         concurrency: None,
         sprt: None,
         half_precision: false,
+        first_game: 0,
     };
     let mut sprt_bounds = None;
     let mut options = options;
@@ -180,7 +198,7 @@ fn parse_arguments() -> Result<Arguments> {
         options = rest;
         match option.as_str() {
             "--half" => parsed.half_precision = true,
-            "--players" | "--concurrent" | "--sprt" => {
+            "--players" | "--concurrent" | "--sprt" | "--first-game" => {
                 let [value, rest @ ..] = options else {
                     bail!(USAGE);
                 };
@@ -191,6 +209,9 @@ fn parse_arguments() -> Result<Arguments> {
                         bail!("--players takes 2, 3 or 4");
                     }
                     parsed.players = players;
+                } else if option == "--first-game" {
+                    parsed.first_game =
+                        value.parse().context("--first-game takes a game number")?;
                 } else if option == "--concurrent" {
                     let concurrency = value.parse().context("--concurrent takes a game count")?;
                     parsed.concurrency = Some(concurrency);
@@ -200,6 +221,9 @@ fn parse_arguments() -> Result<Arguments> {
             }
             _ => bail!(USAGE),
         }
+    }
+    if parsed.first_game % u64::from(parsed.players) != 0 {
+        bail!("--first-game takes a multiple of the player count");
     }
     // Built once the player count is known, whatever the option order.
     parsed.sprt = sprt_bounds.map(|(elo0, elo1)| {

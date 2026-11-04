@@ -29,8 +29,9 @@ pub struct PlayoutSpec {
 
 /// Command-line description of an agent: `random`, `greedy`,
 /// `mcts:<iterations>[:<random|greedy>[:<rounds>[:<maxn|paranoid>]]]` or
-/// `puct:<iterations>:<model-file>`. Without `<rounds>`, playouts go to the
-/// end of the game.
+/// `puct:<iterations>:<model-file>`, or `puctb:` for the same search with
+/// [`azul_prior_bonus::bonus`] added to the network's move logits. Without
+/// `<rounds>`, playouts go to the end of the game.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentSpec {
     /// Uniformly random legal moves.
@@ -52,13 +53,15 @@ pub enum AgentSpec {
         iterations: u32,
         /// Weights saved by `azul-train`.
         model: PathBuf,
+        /// Whether [`azul_prior_bonus::bonus`] shifts the move logits.
+        logit_bonus: bool,
     },
 }
 
 /// An agent description that could not be parsed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error(
-    "unknown agent {0:?}, expected `random`, `greedy`, `mcts:<iterations>[:<random|greedy>[:<rounds>[:<maxn|paranoid>]]]` or `puct:<iterations>:<model-file>`"
+    "unknown agent {0:?}, expected `random`, `greedy`, `mcts:<iterations>[:<random|greedy>[:<rounds>[:<maxn|paranoid>]]]` or `puct[b]:<iterations>:<model-file>`"
 )]
 pub struct InvalidAgentSpec(String);
 
@@ -71,7 +74,8 @@ impl FromStr for AgentSpec {
             None if text == "random" => Ok(Self::Random),
             None if text == "greedy" => Ok(Self::Greedy),
             Some(("mcts", settings)) => parse_mcts(settings).ok_or_else(invalid),
-            Some(("puct", settings)) => parse_puct(settings).ok_or_else(invalid),
+            Some(("puct", settings)) => parse_puct(settings, false).ok_or_else(invalid),
+            Some(("puctb", settings)) => parse_puct(settings, true).ok_or_else(invalid),
             _ => Err(invalid()),
         }
     }
@@ -106,7 +110,7 @@ fn parse_mcts(settings: &str) -> Option<AgentSpec> {
 }
 
 /// Parses `<iterations>:<model-file>`.
-fn parse_puct(settings: &str) -> Option<AgentSpec> {
+fn parse_puct(settings: &str, logit_bonus: bool) -> Option<AgentSpec> {
     let (iterations, model) = settings.split_once(':')?;
     if model.is_empty() {
         return None;
@@ -114,6 +118,7 @@ fn parse_puct(settings: &str) -> Option<AgentSpec> {
     Some(AgentSpec::Puct {
         iterations: iterations.parse().ok()?,
         model: PathBuf::from(model),
+        logit_bonus,
     })
 }
 
@@ -136,14 +141,22 @@ impl AgentSpec {
                 playout,
                 rivalry,
             },
-            Self::Puct { iterations, model } => PreparedAgent::Puct {
+            Self::Puct {
                 iterations,
-                evaluator: Box::new(NetworkEvaluator::load(
-                    &model,
-                    ModelConfig::default(),
-                    default_device(),
-                )?),
-            },
+                model,
+                logit_bonus,
+            } => {
+                let network =
+                    NetworkEvaluator::load(&model, ModelConfig::default(), default_device())?;
+                PreparedAgent::Puct {
+                    iterations,
+                    evaluator: Box::new(if logit_bonus {
+                        network.with_logit_bonus(azul_prior_bonus::bonus)
+                    } else {
+                        network
+                    }),
+                }
+            }
         })
     }
 }
@@ -301,6 +314,19 @@ mod tests {
             Ok(AgentSpec::Puct {
                 iterations: 400,
                 model: PathBuf::from("models/gen0.bpk"),
+                logit_bonus: false,
+            })
+        );
+    }
+
+    #[test]
+    fn parses_puct_with_logit_bonus() {
+        assert_eq!(
+            "puctb:400:models/gen0.bpk".parse(),
+            Ok(AgentSpec::Puct {
+                iterations: 400,
+                model: PathBuf::from("models/gen0.bpk"),
+                logit_bonus: true,
             })
         );
     }
@@ -315,6 +341,7 @@ mod tests {
         let spec = AgentSpec::Puct {
             iterations: 10,
             model: PathBuf::from("/nonexistent/model.bpk"),
+            logit_bonus: false,
         };
 
         assert!(spec.prepare().is_err());

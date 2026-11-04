@@ -41,3 +41,10 @@ codegen-units = 1
 # Tree search tests play hundreds of full games; unoptimized builds are ~10x slower.
 [profile.dev]
 opt-level = 1
+
+# Candidates of funsearch/: rebuilt one after another, so no LTO.
+[profile.funsearch]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
