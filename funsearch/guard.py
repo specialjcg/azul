@@ -65,6 +65,8 @@ def check(code: str) -> str | None:
         root = path.strip().lstrip(":").split("::")[0].strip("{ ")
         if root not in ALLOWED_ROOTS:
             return f"`use {path.strip()}` is not allowed: import from azul_engine or std only"
-    if re.search(r"\bBox\s*::\s*leak\b|\bmem\s*::|\bptr\s*::|\bprocess\b|\bthread\b|\benv\b|\bfs\b|\bnet\b", bare):
+    # std::{fs, net, process, thread, env, ...} are already refused above;
+    # bare words such as a variable `net` are harmless.
+    if re.search(r"\bBox\s*::\s*leak\b|::\s*(?:fs|net|process|thread|env|ptr|mem)\s*::", bare):
         return "memory tricks, processes, threads, environment, files and network are not allowed"
     return None

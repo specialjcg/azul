@@ -105,6 +105,8 @@ def pick_parents(db: sqlite3.Connection, island: int) -> list[sqlite3.Row]:
         "SELECT * FROM programs WHERE island = ? AND status = 'ok' ORDER BY fitness DESC LIMIT 30",
         (island,),
     ).fetchall()
+    if not rows:
+        return [best(db)]
     weights = [math.exp(-rank / 4) for rank in range(len(rows))]
     first = random.choices(rows, weights)[0]
     others = [(row, weight) for row, weight in zip(rows, weights) if row["id"] != first["id"]]
@@ -186,13 +188,12 @@ def reset_islands(db: sqlite3.Connection) -> None:
     scored = sorted(range(ISLANDS), key=lambda island: best(db, island)["fitness"])
     champion = best(db)
     for island in scored[: ISLANDS // 2]:
+        db.execute("UPDATE programs SET status = 'retired' WHERE island = ? AND status = 'ok'", (island,))
         db.execute(
             "INSERT INTO programs (island, parents, code, status, fitness, train, train_margin, held, "
-            "held_margin, repair_rate, error, seconds, created) SELECT ?, '[]', code, status, "
+            "held_margin, repair_rate, error, seconds, created) SELECT ?, '[]', code, 'ok', "
             "fitness, train, train_margin, held, held_margin, repair_rate, error, 0, ? FROM programs "
             "WHERE id = ?", (island, time.time(), champion["id"]))
-        db.execute("UPDATE programs SET status = 'retired' WHERE island = ? AND id != "
-                   "(SELECT MAX(id) FROM programs WHERE island = ?)", (island, island))
     db.commit()
     event(db, "reset", f"islands {scored[: ISLANDS // 2]} restart from program {champion['id']}")
 
