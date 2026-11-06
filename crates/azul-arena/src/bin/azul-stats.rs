@@ -154,7 +154,7 @@ impl Recorded {
                 )
             }
         };
-        let completes = row.is_some() && overflow == 0 && {
+        let completes = row.is_some() && {
             let line = Row::new(u8::try_from(row.unwrap_or(0)).unwrap_or(0)).expect("row");
             let filled = board
                 .pattern_lines()
