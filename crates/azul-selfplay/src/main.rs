@@ -1,5 +1,6 @@
 //! `azul-selfplay <games> <iterations> <output-dir> [first-seed [model-file [half]]]
-//! [--fast <iterations> --full-fraction <share>] [--players <counts>]`
+//! [--fast <iterations> --full-fraction <share>] [--players <counts>]
+//! [--victim <model-file>]`
 //!
 //! Plays games and writes shards of samples to `<output-dir>`. Game `n` uses
 //! seed `first-seed + n`, so runs with distinct seed ranges can be merged.
@@ -15,6 +16,12 @@
 //! Without a model, every core searches with playouts. With one, the network
 //! guides the search: many games run at once and their leaves are evaluated
 //! together on the default device, in half precision with `half`.
+//!
+//! With `--victim` (and a model), the model learns to beat a frozen one:
+//! the victim holds one seat of each game, turning with the seed, searches
+//! as in the arena (no root noise, most visited move) and gives no
+//! samples. The trained seats' searches value their leaves with the model
+//! but expect the victim's moves from the victim's own priors.
 
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -26,10 +33,11 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use azul_encoding::Sample;
 use azul_encoding::write_samples;
-use azul_mcts::{RootNoise, SearchConfig};
+use azul_mcts::{Evaluation, LeafRequest, RootNoise, SearchConfig};
 use azul_nn::{ModelConfig, NetworkEvaluator, default_device};
 use azul_selfplay::{
-    ConcurrentConfig, PlayerCounts, PlayoutCap, SelfPlayConfig, play_concurrently, play_game,
+    ConcurrentConfig, LeafOwner, PlayerCounts, PlayoutCap, SelfPlayConfig, play_concurrently,
+    play_game,
 };
 
 const GAMES_PER_SHARD: u64 = 50;
@@ -47,6 +55,8 @@ struct Arguments {
     model: Option<PathBuf>,
     /// Network inference in half precision.
     half_precision: bool,
+    /// Frozen network to learn to beat, if any.
+    victim: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -78,10 +88,16 @@ fn run_playout_workers(arguments: &Arguments) -> Result<()> {
 
 /// Network-guided search, every running game sharing each network call.
 fn run_network(arguments: &Arguments, model: &Path) -> Result<()> {
-    let mut evaluator = NetworkEvaluator::load(model, ModelConfig::default(), default_device())?;
-    if arguments.half_precision {
-        evaluator = evaluator.half_precision();
-    }
+    let load = |path: &Path| -> Result<NetworkEvaluator> {
+        let evaluator = NetworkEvaluator::load(path, ModelConfig::default(), default_device())?;
+        Ok(if arguments.half_precision {
+            evaluator.half_precision()
+        } else {
+            evaluator
+        })
+    };
+    let evaluator = load(model)?;
+    let victim = arguments.victim.as_deref().map(load).transpose()?;
     let config = ConcurrentConfig {
         search: SearchConfig {
             root_noise: Some(RootNoise::ALPHA_ZERO),
@@ -91,6 +107,9 @@ fn run_network(arguments: &Arguments, model: &Path) -> Result<()> {
         sampled_moves: arguments.config.sampled_moves,
         concurrency: NETWORK_CONCURRENCY,
         players: arguments.config.players,
+        victim: victim
+            .as_ref()
+            .map(|_| SearchConfig::puct(arguments.config.iterations)),
     };
     let seeds = arguments.first_seed..arguments.first_seed + arguments.games;
     let mut pending = PendingShard::default();
@@ -98,7 +117,10 @@ fn run_network(arguments: &Arguments, model: &Path) -> Result<()> {
     play_concurrently(
         config,
         seeds,
-        |requests| evaluator.evaluate_batch(requests),
+        |requests, owners| match &victim {
+            None => evaluator.evaluate_batch(requests),
+            Some(victim) => evaluate_against(&evaluator, victim, requests, owners),
+        },
         |seed, samples| {
             if outcome.is_ok() {
                 outcome = pending.add(&arguments.output, seed, samples);
@@ -107,6 +129,49 @@ fn run_network(arguments: &Arguments, model: &Path) -> Result<()> {
     );
     outcome?;
     pending.flush(&arguments.output)
+}
+
+/// Leaves of games against a victim. The victim's search sees only the
+/// victim network; a trained seat's search takes every value from the
+/// trained network and, where the victim is to move, the victim's priors,
+/// so that it plans against the moves the victim will likely play.
+fn evaluate_against(
+    trained: &NetworkEvaluator,
+    victim: &NetworkEvaluator,
+    requests: &[LeafRequest],
+    owners: &[Option<LeafOwner>],
+) -> Vec<Evaluation> {
+    let owner = |index: usize| owners[index].expect("every game has a victim");
+    let victim_judges = |index: usize| {
+        let owner = owner(index);
+        let game = &requests[index].game;
+        owner.victim_searching
+            || (game.outcome().is_none() && game.current_player() == owner.victim)
+    };
+    let gather = |judged: &dyn Fn(usize) -> bool| -> Vec<LeafRequest> {
+        (0..requests.len())
+            .filter(|&index| judged(index))
+            .map(|index| requests[index].clone())
+            .collect()
+    };
+    let mut trained_answers = trained
+        .evaluate_batch(&gather(&|index| !owner(index).victim_searching))
+        .into_iter();
+    let mut victim_answers = victim.evaluate_batch(&gather(&victim_judges)).into_iter();
+    (0..requests.len())
+        .map(|index| {
+            let victim_answer = victim_judges(index)
+                .then(|| victim_answers.next().expect("one answer per victim leaf"));
+            if owner(index).victim_searching {
+                return victim_answer.expect("the victim judges its own leaves");
+            }
+            let mut answer = trained_answers.next().expect("one answer per trained leaf");
+            if let Some(victim_answer) = victim_answer {
+                answer.priors = victim_answer.priors;
+            }
+            answer
+        })
+        .collect()
 }
 
 /// Finished games waiting to fill a shard.
@@ -145,7 +210,7 @@ impl PendingShard {
 
 const USAGE: &str = "usage: azul-selfplay <games> <iterations> <output-dir> \
     [first-seed [model-file [half]]] [--fast <iterations> --full-fraction <share>] \
-    [--players <counts>]";
+    [--players <counts>] [--victim <model-file>]";
 
 fn parse_arguments() -> Result<Arguments> {
     let all: Vec<String> = std::env::args().skip(1).collect();
@@ -163,7 +228,10 @@ fn parse_arguments() -> Result<Arguments> {
         }
         _ => bail!(USAGE),
     };
-    let (playout_cap, players) = parse_options(options)?;
+    let (playout_cap, players, victim) = parse_options(options)?;
+    if victim.is_some() && model.is_none() {
+        bail!("--victim needs a model-file");
+    }
     Ok(Arguments {
         games: games.parse().context("games must be a positive integer")?,
         config: SelfPlayConfig {
@@ -180,13 +248,16 @@ fn parse_arguments() -> Result<Arguments> {
             .context("first-seed must be an integer")?,
         model,
         half_precision,
+        victim,
     })
 }
 
-/// `--fast <iterations>`, `--full-fraction <share>` and `--players
-/// <counts>`, in any order.
-fn parse_options(mut options: &[String]) -> Result<(Option<PlayoutCap>, PlayerCounts)> {
-    let (mut fast_iterations, mut full_fraction) = (None, None);
+/// `--fast <iterations>`, `--full-fraction <share>`, `--players <counts>`
+/// and `--victim <model-file>`, in any order.
+fn parse_options(
+    mut options: &[String],
+) -> Result<(Option<PlayoutCap>, PlayerCounts, Option<PathBuf>)> {
+    let (mut fast_iterations, mut full_fraction, mut victim) = (None, None, None);
     let mut players = PlayerCounts::TWO;
     while let [option, value, rest @ ..] = options {
         options = rest;
@@ -210,6 +281,7 @@ fn parse_options(mut options: &[String]) -> Result<(Option<PlayoutCap>, PlayerCo
                 players = PlayerCounts::new(&counts)
                     .context("--players takes one to eight counts from 2 to 4")?;
             }
+            "--victim" => victim = Some(PathBuf::from(value)),
             _ => bail!(USAGE),
         }
     }
@@ -224,7 +296,7 @@ fn parse_options(mut options: &[String]) -> Result<(Option<PlayoutCap>, PlayerCo
         (None, Some(_)) => bail!("--full-fraction needs --fast"),
         (None, None) => None,
     };
-    Ok((playout_cap, players))
+    Ok((playout_cap, players, victim))
 }
 
 fn run_worker(arguments: &Arguments, next_shard: &AtomicU64, shard_count: u64) -> Result<()> {

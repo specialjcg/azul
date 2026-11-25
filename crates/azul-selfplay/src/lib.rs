@@ -2,6 +2,10 @@
 //! training sample (search visit shares as policy, the final result mixed
 //! with the search's own estimate as value). With a [`PlayoutCap`], only
 //! the moves given a full search become samples.
+//!
+//! With a victim (see [`ConcurrentConfig::victim`]), one seat of each game
+//! is a frozen network that the trained one learns to beat: only the other
+//! seats' moves become samples.
 
 use std::ops::Range;
 
@@ -121,38 +125,63 @@ pub struct ConcurrentConfig {
     pub concurrency: usize,
     /// Number of players of each game.
     pub players: PlayerCounts,
+    /// Search of a frozen victim holding seat [`victim_seat`] of each game,
+    /// if any: it plays its most visited move and gives no samples.
+    pub victim: Option<SearchConfig>,
+}
+
+/// Seat of the victim in game `seed` of `players`, turning with the seed
+/// so that games of consecutive seeds give the victim every seat.
+#[must_use]
+pub fn victim_seat(seed: u64, players: u8) -> PlayerId {
+    PlayerId::new((seed % u64::from(players)) as u8).expect("seat of the game")
+}
+
+/// Whose search asked for a leaf, in a game with a victim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeafOwner {
+    /// Seat of the victim.
+    pub victim: PlayerId,
+    /// Whether the victim's own search asked, rather than a trained seat's.
+    pub victim_searching: bool,
 }
 
 /// Plays the games of `seeds`, `config.concurrency` at a time. The pending
 /// leaves of all running games go to `evaluate_batch` together, which must
-/// answer them in order; `on_finished` receives each game as it ends.
+/// answer them in order, told whose search asked for each when the games
+/// have a victim; `on_finished` receives each game as it ends.
 pub fn play_concurrently(
     config: ConcurrentConfig,
     mut seeds: Range<u64>,
-    mut evaluate_batch: impl FnMut(&[LeafRequest]) -> Vec<Evaluation>,
+    mut evaluate_batch: impl FnMut(&[LeafRequest], &[Option<LeafOwner>]) -> Vec<Evaluation>,
     mut on_finished: impl FnMut(u64, Vec<Sample>),
 ) {
     let start = |seed| {
-        (
+        let players = config.players.of_game(seed);
+        let mut game = SelfPlayGame::new(
+            config.search,
+            config.playout_cap,
+            config.sampled_moves,
+            players,
             seed,
-            SelfPlayGame::new(
-                config.search,
-                config.playout_cap,
-                config.sampled_moves,
-                config.players.of_game(seed),
-                seed,
-            ),
-        )
+        );
+        if let Some(search) = config.victim {
+            game = game.against(victim_seat(seed, players), search);
+        }
+        (seed, game)
     };
     let mut running: Vec<(u64, SelfPlayGame)> =
         seeds.by_ref().take(config.concurrency).map(start).collect();
     let mut requests = Vec::with_capacity(config.concurrency);
+    let mut owners = Vec::with_capacity(config.concurrency);
     loop {
         requests.clear();
+        owners.clear();
         let mut index = 0;
         while index < running.len() {
             if let Some(request) = running[index].1.request() {
                 requests.push(request);
+                owners.push(running[index].1.owner());
                 index += 1;
                 continue;
             }
@@ -163,7 +192,7 @@ pub fn play_concurrently(
         if running.is_empty() {
             return;
         }
-        let evaluations = evaluate_batch(&requests);
+        let evaluations = evaluate_batch(&requests, &owners);
         for ((_, game), evaluation) in running.iter_mut().zip(&evaluations) {
             game.resolve(evaluation);
         }
@@ -191,6 +220,8 @@ pub struct SelfPlayGame {
     full_search: bool,
     moves_played: u32,
     visited: Vec<Visited>,
+    /// Seat and search of the victim, if any.
+    victim: Option<(PlayerId, SearchConfig)>,
 }
 
 impl SelfPlayGame {
@@ -220,9 +251,34 @@ impl SelfPlayGame {
             full_search: true,
             moves_played: 0,
             visited: Vec::new(),
+            victim: None,
         };
         self_play.start_search(ChaCha8Rng::seed_from_u64(seed));
         self_play
+    }
+
+    /// Same game with a frozen victim in `seat`, searching with `search`:
+    /// it plays its most visited move and its moves give no samples.
+    #[must_use]
+    pub fn against(mut self, seat: PlayerId, search: SearchConfig) -> Self {
+        self.victim = Some((seat, search));
+        let rng = self.session.take().expect("game not started").into_rng();
+        self.start_search(rng);
+        self
+    }
+
+    /// Whose search asks for leaves now, `None` without a victim.
+    #[must_use]
+    pub fn owner(&self) -> Option<LeafOwner> {
+        self.victim.map(|(victim, _)| LeafOwner {
+            victim,
+            victim_searching: self.victim_to_move(),
+        })
+    }
+
+    fn victim_to_move(&self) -> bool {
+        self.victim
+            .is_some_and(|(seat, _)| self.game.current_player() == seat)
     }
 
     /// Next leaf to evaluate, playing every move whose search is complete;
@@ -281,7 +337,7 @@ impl SelfPlayGame {
     fn play_searched_move(&mut self) {
         let session = self.session.take().expect("a search is running");
         let report = session.report();
-        let chosen = if self.moves_played < self.sampled_moves {
+        let chosen = if self.moves_played < self.sampled_moves && !self.victim_to_move() {
             sample_by_visits(&report, &mut self.chooser)
         } else {
             report.best_move()
@@ -304,6 +360,14 @@ impl SelfPlayGame {
 
     /// Starts the search of the current position, full or fast as drawn.
     fn start_search(&mut self, rng: ChaCha8Rng) {
+        if let Some((seat, search)) = self.victim
+            && self.game.outcome().is_none()
+            && self.game.current_player() == seat
+        {
+            self.full_search = false;
+            self.session = Some(SearchSession::new(search, self.game.clone(), rng));
+            return;
+        }
         let fast = self
             .playout_cap
             .filter(|cap| unit_draw(&mut self.capper) >= cap.full_fraction);
@@ -536,6 +600,7 @@ mod tests {
         sampled_moves: 4,
         concurrency: 3,
         players: PlayerCounts::TWO,
+        victim: None,
     };
 
     /// Deterministic leaf judge: heuristic value, uniform priors.
@@ -613,7 +678,7 @@ mod tests {
         play_concurrently(
             CONCURRENT,
             seeds,
-            |requests| {
+            |requests, _| {
                 largest_batch = largest_batch.max(requests.len());
                 requests.iter().map(judge).collect()
             },
@@ -639,6 +704,80 @@ mod tests {
         let (_, largest_batch) = concurrently(0..7);
 
         assert_eq!(largest_batch, CONCURRENT.concurrency);
+    }
+
+    /// Games of `seeds` against a victim, with whose search asked for
+    /// every leaf and the mover of each leaf.
+    fn against_victim(seeds: std::ops::Range<u64>) -> (Vec<(u64, Vec<Sample>)>, Vec<LeafOwner>) {
+        let mut finished = Vec::new();
+        let mut owners_seen = Vec::new();
+        let config = ConcurrentConfig {
+            victim: Some(SearchConfig::puct(5)),
+            ..CONCURRENT
+        };
+        play_concurrently(
+            config,
+            seeds,
+            |requests, owners| {
+                owners_seen.extend(owners.iter().map(|owner| owner.expect("game has a victim")));
+                requests.iter().map(judge).collect()
+            },
+            |seed, samples| finished.push((seed, samples)),
+        );
+        (finished, owners_seen)
+    }
+
+    #[test]
+    fn victim_seat_turns_with_the_seed() {
+        assert_eq!(victim_seat(4, 2), PlayerId::FIRST);
+        assert_eq!(victim_seat(5, 2), PlayerId::SECOND);
+    }
+
+    #[test]
+    fn only_the_trained_seat_gives_samples() {
+        for seed in 0..4 {
+            let mut game = SelfPlayGame::new(CONCURRENT.search, None, 0, 2, seed)
+                .against(victim_seat(seed, 2), SearchConfig::puct(5));
+            let mut trained_moves = 0;
+            let mut searching = None;
+            while let Some(request) = game.request() {
+                let owner = game.owner().expect("game has a victim");
+                if searching != Some(game.moves_played) && !owner.victim_searching {
+                    trained_moves += 1;
+                }
+                searching = Some(game.moves_played);
+                game.resolve(&judge(&request));
+            }
+
+            assert_eq!(game.visited.len(), trained_moves, "seed {seed}");
+            assert!(trained_moves < game.moves_played as usize);
+        }
+    }
+
+    #[test]
+    fn both_searches_ask_for_leaves() {
+        let (_, owners) = against_victim(0..2);
+
+        assert!(owners.iter().any(|owner| owner.victim_searching));
+        assert!(owners.iter().any(|owner| !owner.victim_searching));
+    }
+
+    #[test]
+    fn victim_searches_with_its_own_settings() {
+        let mut game = SelfPlayGame::new(CONCURRENT.search, None, 0, 2, 9)
+            .against(PlayerId::FIRST, SearchConfig::puct(2));
+        let mut victim_leaves = 0;
+        while let Some(request) = game.request() {
+            if game.owner().is_some_and(|owner| owner.victim_searching) {
+                victim_leaves += 1;
+            }
+            game.resolve(&judge(&request));
+        }
+        let (alone, all_leaves) = finished(None, 9);
+
+        assert!(victim_leaves > 0);
+        assert!(victim_leaves < all_leaves / 2);
+        assert!(game.into_samples().len() < alone.into_samples().len());
     }
 
     #[test]
