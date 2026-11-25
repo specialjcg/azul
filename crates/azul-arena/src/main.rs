@@ -1,6 +1,7 @@
 //! `azul-arena <games> <contender> <opponent> [--players <n>] [--concurrent <n>] [--sprt <elo0>,<elo1>] [--half] [--first-game <n>]`,
-//! agents being `random`, `greedy`, `mcts:<iterations>` or `puct[b]:<iterations>:<model-file>`
-//! (`puctb` adding `azul_prior_bonus::bonus` to the network's move logits).
+//! agents being `random`, `greedy`, `mcts:<iterations>` or `puct[b|d]:<iterations>:<model-file>`
+//! (`puctb` adding `azul_prior_bonus::bonus` to the network's move logits, `puctd`
+//! favouring moves taking black tiles by `AZUL_DENY_BLACK` logits, 1 by default).
 //!
 //! With `--first-game`, a batched match deals from game `<n>` on, a multiple
 //! of the player count, rather than from game 0.

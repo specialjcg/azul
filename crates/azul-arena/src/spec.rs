@@ -30,7 +30,8 @@ pub struct PlayoutSpec {
 /// Command-line description of an agent: `random`, `greedy`,
 /// `mcts:<iterations>[:<random|greedy>[:<rounds>[:<maxn|paranoid>]]]` or
 /// `puct:<iterations>:<model-file>`, or `puctb:` for the same search with
-/// [`azul_prior_bonus::bonus`] added to the network's move logits. Without
+/// [`azul_prior_bonus::bonus`] added to the network's move logits, or
+/// `puctd:` with [`deny_black`] added instead. Without
 /// `<rounds>`, playouts go to the end of the game.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentSpec {
@@ -53,9 +54,46 @@ pub enum AgentSpec {
         iterations: u32,
         /// Weights saved by `azul-train`.
         model: PathBuf,
-        /// Whether [`azul_prior_bonus::bonus`] shifts the move logits.
-        logit_bonus: bool,
+        /// What shifts the move logits before their softmax.
+        logit_bonus: LogitBonusKind,
     },
+}
+
+/// What a `puct` agent adds to its network's move logits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogitBonusKind {
+    /// Nothing: the network as trained.
+    None,
+    /// [`azul_prior_bonus::bonus`] (`puctb`).
+    Prior,
+    /// [`deny_black`] (`puctd`): favours taking black tiles, to test
+    /// whether denying the network its favourite color costs it games.
+    DenyBlack,
+}
+
+/// Logits added to moves taking black tiles, from `AZUL_DENY_BLACK`.
+const DEFAULT_DENY_BLACK: f32 = 1.0;
+
+/// Bonus of [`LogitBonusKind::DenyBlack`]: `AZUL_DENY_BLACK` logits (1 by
+/// default) on every move taking black tiles, none on the others.
+fn deny_black(_game: &azul_engine::Game, moves: &[azul_engine::Move]) -> Vec<f32> {
+    static STRENGTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let strength = *STRENGTH.get_or_init(|| {
+        std::env::var("AZUL_DENY_BLACK")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(DEFAULT_DENY_BLACK)
+    });
+    moves
+        .iter()
+        .map(|chosen| {
+            if chosen.color == azul_engine::Color::Black {
+                strength
+            } else {
+                0.0
+            }
+        })
+        .collect()
 }
 
 /// An agent description that could not be parsed.
@@ -74,8 +112,15 @@ impl FromStr for AgentSpec {
             None if text == "random" => Ok(Self::Random),
             None if text == "greedy" => Ok(Self::Greedy),
             Some(("mcts", settings)) => parse_mcts(settings).ok_or_else(invalid),
-            Some(("puct", settings)) => parse_puct(settings, false).ok_or_else(invalid),
-            Some(("puctb", settings)) => parse_puct(settings, true).ok_or_else(invalid),
+            Some(("puct", settings)) => {
+                parse_puct(settings, LogitBonusKind::None).ok_or_else(invalid)
+            }
+            Some(("puctb", settings)) => {
+                parse_puct(settings, LogitBonusKind::Prior).ok_or_else(invalid)
+            }
+            Some(("puctd", settings)) => {
+                parse_puct(settings, LogitBonusKind::DenyBlack).ok_or_else(invalid)
+            }
             _ => Err(invalid()),
         }
     }
@@ -110,7 +155,7 @@ fn parse_mcts(settings: &str) -> Option<AgentSpec> {
 }
 
 /// Parses `<iterations>:<model-file>`.
-fn parse_puct(settings: &str, logit_bonus: bool) -> Option<AgentSpec> {
+fn parse_puct(settings: &str, logit_bonus: LogitBonusKind) -> Option<AgentSpec> {
     let (iterations, model) = settings.split_once(':')?;
     if model.is_empty() {
         return None;
@@ -150,10 +195,10 @@ impl AgentSpec {
                     NetworkEvaluator::load(&model, ModelConfig::default(), default_device())?;
                 PreparedAgent::Puct {
                     iterations,
-                    evaluator: Box::new(if logit_bonus {
-                        network.with_logit_bonus(azul_prior_bonus::bonus)
-                    } else {
-                        network
+                    evaluator: Box::new(match logit_bonus {
+                        LogitBonusKind::None => network,
+                        LogitBonusKind::Prior => network.with_logit_bonus(azul_prior_bonus::bonus),
+                        LogitBonusKind::DenyBlack => network.with_logit_bonus(deny_black),
                     }),
                 }
             }
@@ -314,7 +359,7 @@ mod tests {
             Ok(AgentSpec::Puct {
                 iterations: 400,
                 model: PathBuf::from("models/gen0.bpk"),
-                logit_bonus: false,
+                logit_bonus: LogitBonusKind::None,
             })
         );
     }
@@ -326,9 +371,32 @@ mod tests {
             Ok(AgentSpec::Puct {
                 iterations: 400,
                 model: PathBuf::from("models/gen0.bpk"),
-                logit_bonus: true,
+                logit_bonus: LogitBonusKind::Prior,
             })
         );
+    }
+
+    #[test]
+    fn parses_puct_denying_black() {
+        assert_eq!(
+            "puctd:400:models/gen0.bpk".parse(),
+            Ok(AgentSpec::Puct {
+                iterations: 400,
+                model: PathBuf::from("models/gen0.bpk"),
+                logit_bonus: LogitBonusKind::DenyBlack,
+            })
+        );
+    }
+
+    #[test]
+    fn deny_black_favours_only_moves_taking_black() {
+        let game = azul_engine::Game::with_players(2, 0).expect("two players");
+        let moves = game.legal_moves();
+        let bonus = deny_black(&game, &moves);
+
+        for (chosen, value) in moves.iter().zip(bonus) {
+            assert_eq!(value > 0.0, chosen.color == azul_engine::Color::Black);
+        }
     }
 
     #[test]
@@ -341,7 +409,7 @@ mod tests {
         let spec = AgentSpec::Puct {
             iterations: 10,
             model: PathBuf::from("/nonexistent/model.bpk"),
-            logit_bonus: false,
+            logit_bonus: LogitBonusKind::None,
         };
 
         assert!(spec.prepare().is_err());
