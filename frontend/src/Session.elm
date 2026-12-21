@@ -403,7 +403,7 @@ view : Model -> Html Msg
 view model =
     div [ class "app" ]
         [ header [ class "header" ]
-            [ h1 [] [ text "Azul" ]
+            [ h1 [] [ text "Pavage" ]
             , span [ class "muted" ] [ text "en ligne" ]
             , div [ class "controls" ]
                 [ button [ class "secondary", onClick Leave ] [ text "Retour au solo" ] ]

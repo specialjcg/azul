@@ -4,7 +4,7 @@ Une IA pour le jeu de plateau Azul (2 joueurs), entraînée par self-play à la 
 écrite en Rust de bout en bout : moteur de règles, réseau de neurones, recherche arborescente,
 entraînement et serveur web. L'IA tourne aussi dans le navigateur, compilée en WebAssembly.
 
-**Jouer contre l'IA :** https://azul.eigenplay.com/
+**Jouer contre l'IA :** https://pavage.eigenplay.com/
 
 ## Approche
 

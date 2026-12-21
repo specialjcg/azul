@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # install.sh, run as root on the VPS from the directory holding azul.service
-# and nginx-azul.conf: prepares azul.eigenplay.com. Rerunning it changes
+# and nginx-azul.conf: prepares pavage.eigenplay.com. Rerunning it changes
 # nothing already done.
 #   1. system user azul, /opt/azul/{data,static};
 #   2. systemd unit, enabled (deploy.yml starts it with the binary), and
 #      the JWT secret of the eigenplay login (Take It Easy), copied alone;
 #   3. nginx site;
-#   4. route azul.eigenplay.com -> nginx in the locally managed cloudflared
+#   4. route pavage.eigenplay.com -> nginx in the locally managed cloudflared
 #      config, and its DNS record. With SSH_ROUTE=<hostname>, also routes
 #      <hostname> to the local sshd, for deploys through the tunnel.
 set -euo pipefail
 
-HOSTNAME=azul.eigenplay.com
+HOSTNAME=pavage.eigenplay.com
 TUNNEL=${TUNNEL:-takeitasy}
 SSH_ROUTE=${SSH_ROUTE:-}
 cd "$(dirname "$0")"

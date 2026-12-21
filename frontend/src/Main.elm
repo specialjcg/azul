@@ -672,7 +672,7 @@ soloView model =
 headerView : Model -> Html Msg
 headerView model =
     header [ class "header" ]
-        [ h1 [] [ text "Azul" ]
+        [ h1 [] [ text "Pavage" ]
         , span [ class "muted" ]
             [ text
                 (case model.network of
