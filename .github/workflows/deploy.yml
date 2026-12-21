@@ -111,5 +111,5 @@ jobs:
 
       - name: Smoke test
         run: |
-          curl -sf --retry 10 --retry-delay 5 --retry-all-errors https://azul.eigenplay.com/health
-          curl -sf https://azul.eigenplay.com/ | grep -q "elm.js?v=${GITHUB_SHA}"
+          curl -sf --retry 10 --retry-delay 5 --retry-all-errors https://pavage.eigenplay.com/health
+          curl -sf https://pavage.eigenplay.com/ | grep -q "elm.js?v=${GITHUB_SHA}"
