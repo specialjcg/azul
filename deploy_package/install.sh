@@ -59,7 +59,14 @@ if ! sshd -t; then
   echo "sshd rejected $hardening, removed" >&2
   exit 1
 fi
-systemctl reload ssh 2> /dev/null || systemctl reload sshd
+# With socket activation (ssh.socket), each connection starts a fresh sshd
+# that reads the new config: there is no daemon to reload.
+for unit in ssh sshd; do
+  if systemctl is-active --quiet "$unit.service"; then
+    systemctl reload "$unit.service"
+    break
+  fi
+done
 sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|maxauthtries|logingracetime|maxstartups) '
 
 log "cloudflared route"
