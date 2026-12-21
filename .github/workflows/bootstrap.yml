@@ -16,8 +16,10 @@ on:
         description: Hostname routed to the VPS's sshd through the tunnel
         default: ssh-vps.eigenplay.com
 
+concurrency: vps
+
 env:
-  SSH_TUNNEL_HOST: ${{ vars.SSH_TUNNEL_HOST }}
+  SSH_TUNNEL_HOST: ssh-vps.eigenplay.com
   INSTALL_DIR: /tmp/azul-install
 
 jobs:
@@ -28,7 +30,7 @@ jobs:
       - uses: ./.github/actions/vps-access
         with:
           key: ${{ secrets.VPS_SSH_KEY }}
-          tunnel-host: ${{ vars.SSH_TUNNEL_HOST }}
+          tunnel-host: ${{ env.SSH_TUNNEL_HOST }}
       - name: Install
         env:
           SSH_ROUTE: ${{ inputs.ssh_route || 'ssh-vps.eigenplay.com' }}

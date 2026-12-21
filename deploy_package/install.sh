@@ -41,6 +41,27 @@ ln -sf /etc/nginx/sites-available/azul /etc/nginx/sites-enabled/azul
 nginx -t
 systemctl reload nginx
 
+log "sshd hardening"
+# Read before the other drop-ins: sshd keeps the first value of each option.
+hardening=/etc/ssh/sshd_config.d/00-hardening.conf
+install -d -m 755 /etc/ssh/sshd_config.d
+cat > "$hardening" << 'EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+MaxAuthTries 3
+LoginGraceTime 20
+MaxStartups 10:30:60
+EOF
+chmod 644 "$hardening"
+if ! sshd -t; then
+  rm -f "$hardening"
+  echo "sshd rejected $hardening, removed" >&2
+  exit 1
+fi
+systemctl reload ssh 2> /dev/null || systemctl reload sshd
+sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|maxauthtries|logingracetime|maxstartups) '
+
 log "cloudflared route"
 config=$(systemctl cat cloudflared 2> /dev/null | grep -o -- '--config [^ ]*' | head -1 | cut -d' ' -f2 || true)
 for candidate in "$config" /etc/cloudflared/config.yml /root/.cloudflared/config.yml; do
@@ -92,8 +113,10 @@ if [[ -n $routes_changed ]]; then
     echo "invalid cloudflared config, restored" >&2
     exit 1
   fi
-  # Every site of the tunnel blinks for a few seconds.
-  systemctl restart cloudflared
+  # Every site of the tunnel blinks for a few seconds. Delayed and detached:
+  # this script may itself be running over the tunnel.
+  systemd-run --on-active=5 --unit="cloudflared-restart-$(date +%s)" \
+    systemctl restart cloudflared
 fi
 
 log "DNS records"

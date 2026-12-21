@@ -15,9 +15,11 @@ on:
         description: AI moves to time
         default: '10'
 
+concurrency: vps
+
 env:
   CARGO_TERM_COLOR: always
-  SSH_TUNNEL_HOST: ${{ vars.SSH_TUNNEL_HOST }}
+  SSH_TUNNEL_HOST: ssh-vps.eigenplay.com
   BENCH_DIR: /tmp/azul-bench
   BENCH_PORT: '3092'
 
@@ -38,7 +40,7 @@ jobs:
       - uses: ./.github/actions/vps-access
         with:
           key: ${{ secrets.VPS_SSH_KEY }}
-          tunnel-host: ${{ vars.SSH_TUNNEL_HOST }}
+          tunnel-host: ${{ env.SSH_TUNNEL_HOST }}
 
       - name: Bench
         run: |
