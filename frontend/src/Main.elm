@@ -4,6 +4,7 @@ import Api
 import Browser
 import Decoders
 import History exposing (History)
+import Home
 import Html exposing (Html, button, div, h1, header, label, main_, option, p, select, span, text)
 import Html.Attributes exposing (attribute, class, disabled, selected, style, value)
 import Html.Events exposing (onClick, onInput)
@@ -54,10 +55,13 @@ the AI plays both seats; `tick` tells the AI's latest scheduled turn from
 older ones. `replay` stays at the end until a finished game is replayed.
 `online` is set while playing over the network, the solo game kept aside.
 `account` names the player logged in at eigenplay, `Nothing` for a guest;
-`login` is the form shown while logging in.
+`login` is the form shown while logging in. `screen` tells the first page
+from the solo game.
 -}
 type alias Model =
-    { game : Maybe Game
+    { screen : Screen
+    , home : Home.Model
+    , game : Maybe Game
     , analysis : Maybe ( Int, Analysis )
     , selection : Maybe Selection
     , hint : Maybe Move
@@ -77,6 +81,11 @@ type alias Model =
     , login : Maybe Login.Model
     , network : Maybe String
     }
+
+
+type Screen
+    = HomeScreen
+    | SoloScreen
 
 
 {-| A move as it was played: the position before it and, when one was asked
@@ -166,7 +175,9 @@ init value =
                 Nothing ->
                     ( Nothing, Cmd.none )
     in
-    ( { game = Nothing
+    ( { screen = HomeScreen
+      , home = Home.init
+      , game = Nothing
       , analysis = Nothing
       , selection = Nothing
       , hint = Nothing
@@ -178,7 +189,7 @@ init value =
       , tick = 0
       , history = History.empty
       , replay = History.end
-      , thinking = True
+      , thinking = False
       , error = Nothing
       , origin = flags.origin
       , online = online
@@ -186,7 +197,7 @@ init value =
       , login = Nothing
       , network = networkName value
       }
-    , Cmd.batch [ Api.newGame GotGame, Api.me GotAccount, onlineCmd ]
+    , Cmd.batch [ Api.me GotAccount, onlineCmd ]
     )
 
 
@@ -224,6 +235,8 @@ type Msg
     | AiTurn Int
     | ReplayTo Navigation
     | GoOnline
+    | GoHome
+    | HomeMsg Home.Msg
     | OnlineMsg Session.Msg
 
 
@@ -268,13 +281,40 @@ update msg model =
         GoOnline ->
             ( { model | online = Just (Session.lobby model.origin) }, Cmd.none )
 
+        GoHome ->
+            ( { model | screen = HomeScreen, watching = Nothing, selection = Nothing }, Cmd.none )
+
+        HomeMsg sub ->
+            case Home.update sub model.home of
+                Home.Stay home ->
+                    ( { model | home = home }, Cmd.none )
+
+                Home.PlayAgainstAi simulations ->
+                    update NewGame
+                        { model
+                            | screen = SoloScreen
+                            , engine = InBrowser
+                            , simulations = simulations
+                            , watching = Nothing
+                        }
+
+                Home.CreateSession ->
+                    update GoOnline model
+
+                Home.JoinSession code ->
+                    let
+                        ( online, cmd ) =
+                            Session.join model.origin code
+                    in
+                    ( { model | online = Just online }, Cmd.map OnlineMsg cmd )
+
         OnlineMsg Session.Leave ->
             case model.online of
                 Just online ->
                     Session.update Session.Leave online
                         |> Tuple.second
                         |> Cmd.map OnlineMsg
-                        |> Tuple.pair { model | online = Nothing }
+                        |> Tuple.pair { model | online = Nothing, screen = HomeScreen }
 
                 Nothing ->
                     ( model, Cmd.none )
@@ -630,25 +670,53 @@ view model =
             Html.map OnlineMsg (Session.view online)
 
         Nothing ->
-            soloView model
+            case model.screen of
+                HomeScreen ->
+                    homeView model
+
+                SoloScreen ->
+                    soloView model
+
+
+homeView : Model -> Html Msg
+homeView model =
+    div [ class "app" ]
+        [ header [ class "header" ]
+            [ h1 [] [ text "Pavage" ]
+            , div [ class "controls" ] [ accountView model ]
+            ]
+        , errorView model
+        , loginView model
+        , Html.map HomeMsg (Home.view model.home)
+        ]
+
+
+errorView : Model -> Html Msg
+errorView model =
+    case model.error of
+        Just error ->
+            p [ class "error" ] [ text error ]
+
+        Nothing ->
+            text ""
+
+
+loginView : Model -> Html Msg
+loginView model =
+    case model.login of
+        Just login ->
+            Html.map LoginMsg (Login.view login)
+
+        Nothing ->
+            text ""
 
 
 soloView : Model -> Html Msg
 soloView model =
     div [ class "app" ]
         [ headerView model
-        , case model.error of
-            Just error ->
-                p [ class "error" ] [ text error ]
-
-            Nothing ->
-                text ""
-        , case model.login of
-            Just login ->
-                Html.map LoginMsg (Login.view login)
-
-            Nothing ->
-                text ""
+        , errorView model
+        , loginView model
         , case model.game of
             Just game ->
                 case History.cursorStep model.history model.replay of
@@ -672,7 +740,8 @@ soloView model =
 headerView : Model -> Html Msg
 headerView model =
     header [ class "header" ]
-        [ h1 [] [ text "Pavage" ]
+        [ button [ class "secondary", onClick GoHome ] [ text "← Accueil" ]
+        , h1 [] [ text "Pavage" ]
         , span [ class "muted" ]
             [ text
                 (case model.network of

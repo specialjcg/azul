@@ -254,7 +254,7 @@ button:disabled { cursor: default; }
   font: inherit; padding: 8px 10px; min-height: 44px; border-radius: 8px; border: 1px solid var(--edge); background: var(--paper);
 }
 .join { display: flex; flex-wrap: wrap; gap: 10px; }
-.code-input { width: 9ch; text-transform: uppercase; letter-spacing: .15em; font-variant-numeric: tabular-nums; }
+.code-input { width: 11ch; text-transform: uppercase; letter-spacing: .15em; font-variant-numeric: tabular-nums; }
 .code { letter-spacing: .15em; color: var(--azure); }
 .share { width: 100%; }
 .seat-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
@@ -266,3 +266,8 @@ button:disabled { cursor: default; }
 .login-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .link { background: none; border: 0; padding: 0; min-height: 44px; font: inherit; color: var(--azure); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .link:hover { color: var(--azure-dark); }
+
+/* Home */
+.home { display: flex; flex-direction: column; gap: 20px; }
+.home-intro { margin: 0; max-width: 62ch; }
+.panel label { display: flex; gap: 8px; align-items: center; color: var(--ink-soft); }
