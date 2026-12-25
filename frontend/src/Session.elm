@@ -427,7 +427,7 @@ view model =
             [ h1 [] [ text "Pavage" ]
             , span [ class "muted" ] [ text "en ligne" ]
             , div [ class "controls" ]
-                [ button [ class "secondary", onClick Leave ] [ text "Retour au solo" ] ]
+                [ button [ class "secondary", onClick Leave ] [ text "← Accueil" ] ]
             ]
         , case model.error of
             Just error ->
