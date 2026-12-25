@@ -5,7 +5,9 @@ port module Session exposing
     , boardOrder
     , called
     , codeFromHash
+    , codeFromInput
     , init
+    , join
     , lobby
     , newer
     , resize
@@ -96,13 +98,7 @@ init flags =
             codeFromHash flags.hash
 
         joinLinked =
-            Maybe.map
-                (\code ->
-                    ( { lobbyModel | stage = Lobby { seats = [ Human, Human ], code = code }, busy = True }
-                    , Api.joinSession code Joined
-                    )
-                )
-                linked
+            Maybe.map (join flags.origin) linked
 
         lobbyModel =
             lobby flags.origin
@@ -122,6 +118,20 @@ init flags =
             joinLinked
 
 
+{-| Joining the session of `code`, the lobby showing it until the server
+answers.
+-}
+join : String -> String -> ( Model, Cmd Msg )
+join origin code =
+    let
+        lobbyModel =
+            lobby origin
+    in
+    ( { lobbyModel | stage = Lobby { seats = [ Human, Human ], code = code }, busy = True }
+    , Api.joinSession code Joined
+    )
+
+
 codeAlphabet : String
 codeAlphabet =
     "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -131,11 +141,22 @@ codeAlphabet =
 -}
 codeFromHash : String -> Maybe String
 codeFromHash hash =
+    if String.startsWith "#" hash then
+        codeFromInput (String.dropLeft 1 hash)
+
+    else
+        Nothing
+
+
+{-| A session code as typed, case and surrounding spaces ignored.
+-}
+codeFromInput : String -> Maybe String
+codeFromInput typed =
     let
         code =
-            String.toUpper (String.dropLeft 1 hash)
+            String.toUpper (String.trim typed)
     in
-    if String.startsWith "#" hash && String.length code == 6 && String.all (\letter -> String.contains (String.fromChar letter) codeAlphabet) code then
+    if String.length code == 6 && String.all (\letter -> String.contains (String.fromChar letter) codeAlphabet) code then
         Just code
 
     else
