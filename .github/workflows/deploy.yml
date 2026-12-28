@@ -1,9 +1,9 @@
-name: Deploy to VPS
+name: Deploy
 
 # Builds azul-server and the front, fetches the models of the releases named
 # by the MODEL_RELEASE (two players) and TABLE_MODEL_RELEASE (three or four,
-# MODEL_RELEASE by default) variables, and installs them in /opt/azul on the
-# VPS, prepared once by bootstrap.yml.
+# MODEL_RELEASE by default) variables, and publishes them as a release that the
+# host installs by itself.
 on:
   workflow_dispatch:
   push:
@@ -16,11 +16,13 @@ on:
       - 'deploy_package/**'
       - '.github/workflows/deploy.yml'
 
-concurrency: vps
+concurrency: deploy
+
+permissions:
+  contents: write
 
 env:
   CARGO_TERM_COLOR: always
-  SSH_TUNNEL_HOST: ssh-vps.eigenplay.com
   MODEL_RELEASE: ${{ vars.MODEL_RELEASE || 'model-gen11' }}
   TABLE_MODEL_RELEASE: ${{ vars.TABLE_MODEL_RELEASE || vars.MODEL_RELEASE || 'model-gen11' }}
 
@@ -55,7 +57,6 @@ jobs:
               -e "s|network: \"dev\"|network: \"${MODEL_RELEASE#model-}\"|" \
               static/index.html > dist/index.html
           sed -e "s|\"\\./pkg/|\"./pkg-${GITHUB_SHA}/|" static/ai-worker.js > dist/ai-worker.js
-          tar czf ../static.tgz -C dist .
 
       - name: Download model
         env:
@@ -64,52 +65,17 @@ jobs:
           gh release download "$MODEL_RELEASE" --pattern '*.bpk' --output model.bpk
           gh release download "$TABLE_MODEL_RELEASE" --pattern '*.bpk' --output table-model.bpk
 
-      - uses: ./.github/actions/vps-access
-        with:
-          key: ${{ secrets.VPS_SSH_KEY }}
-          tunnel-host: ${{ env.SSH_TUNNEL_HOST }}
-
-      - name: Deploy
+      # The host polls the latest release and installs it: no inbound access needed.
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: deploy-${{ github.run_number }}.${{ github.run_attempt }}
         run: |
-          source deploy_package/vps.sh
-          # Staged as .new while the service runs; one tarball for the front,
-          # so that a retried copy overwrites rather than merges.
-          retry vps_copy target/release/azul-server /opt/azul/azul-server.new
-          retry vps_copy model.bpk /opt/azul/data/model.bpk.new
-          retry vps_copy table-model.bpk /opt/azul/data/table-model.bpk.new
-          retry vps_copy deploy_package/azul.service /opt/azul/azul.service.new
-          retry vps_copy static.tgz /opt/azul/static.tgz
-          # Idempotent: the gateway may cut it midway, and retry replays it.
-          FINALIZE=$(cat <<'FINALIZE'
-          set -e
-          cd /opt/azul
-          if [ -f static.tgz ]; then
-            rm -rf static.new && mkdir static.new
-            tar xzf static.tgz -C static.new --no-same-owner
-          fi
-          systemctl stop azul || true
-          [ ! -f azul-server.new ] || mv -f azul-server.new azul-server
-          [ ! -f data/model.bpk.new ] || mv -f data/model.bpk.new data/model.bpk
-          [ ! -f data/table-model.bpk.new ] || mv -f data/table-model.bpk.new data/table-model.bpk
-          if [ -f azul.service.new ]; then
-            install -m 644 azul.service.new /etc/systemd/system/azul.service
-            rm -f azul.service.new
-            systemctl daemon-reload
-          fi
-          if [ -d static.new ]; then
-            rm -rf static && mv static.new static && rm -f static.tgz
-          fi
-          chown -R azul:azul /opt/azul
-          chmod 750 azul-server
-          chmod 755 /opt/azul && chmod -R o+rX static
-          systemctl restart azul
-          sleep 3
-          systemctl is-active azul
-          FINALIZE
-          )
-          retry vps "$FINALIZE"
-
-      - name: Smoke test
-        run: |
-          curl -sf --retry 10 --retry-delay 5 --retry-all-errors https://pavage.eigenplay.com/health
-          curl -sf https://pavage.eigenplay.com/ | grep -q "elm.js?v=${GITHUB_SHA}"
+          mkdir -p package/data
+          cp target/release/azul-server package/
+          cp model.bpk table-model.bpk package/data/
+          cp -r frontend/dist package/static
+          tar -czf azul.tar.gz -C package azul-server data static
+          sha256sum azul.tar.gz > azul.tar.gz.sha256
+          gh release create "$TAG" azul.tar.gz azul.tar.gz.sha256 \
+            --target "$GITHUB_SHA" --title "$TAG" --notes "Build of $GITHUB_SHA" --latest
